@@ -52,6 +52,7 @@ export class FlatScreenInputAdapter {
 
   private activeHand: DefenderHand = 'left';
   private touchMode = false;
+  private inputBlocked = false;
   private simHeadX = 0;
   private simHeadY = DEFAULT_DESKTOP_HEAD_Y;
   private cameraZ = 1.65;
@@ -90,6 +91,16 @@ export class FlatScreenInputAdapter {
 
   public setTouchMode(isTouch: boolean): void {
     this.touchMode = isTouch;
+  }
+
+  public setInputBlocked(blocked: boolean): void {
+    this.inputBlocked = blocked;
+    if (blocked) {
+      this.pressedKeys.clear();
+      this.touchDodge.left = false;
+      this.touchDodge.right = false;
+      this.touchDodge.duck = false;
+    }
   }
 
   public getActiveHand(): DefenderHand {
@@ -300,7 +311,7 @@ export class FlatScreenInputAdapter {
   }
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (!this.callbacks.isEnabled()) {
+    if (!this.callbacks.isEnabled() || this.inputBlocked) {
       return;
     }
 
@@ -345,7 +356,7 @@ export class FlatScreenInputAdapter {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (!this.callbacks.isEnabled()) {
+    if (!this.callbacks.isEnabled() || this.inputBlocked) {
       return;
     }
     const target = e.target as HTMLElement | null;

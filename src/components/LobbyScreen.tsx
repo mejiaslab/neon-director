@@ -4,6 +4,7 @@ import { ROOM_CODE_LENGTH } from '../game/constants';
 import { sanitizeRoomCode } from '../game/rules';
 import type { RenderPerfStats } from '../vr/vrEngine';
 import { AudioModeButton } from './AudioModeButton';
+import { HelpModal } from './HelpModal';
 import { LobbyTunnelBackdrop } from './LobbyTunnelBackdrop';
 import { isDebugQueryEnabled, PerfDebugOverlay } from './PerfDebugOverlay';
 
@@ -29,6 +30,7 @@ export function LobbyScreen({
   const [roomInput, setRoomInput] = useState<string>(() => sanitizeRoomCode(initialRoomCode));
   const debugEnabled = useMemo(() => isDebugQueryEnabled(), []);
   const [perfStats, setPerfStats] = useState<RenderPerfStats | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   useEffect(() => {
     synthAudio.setMusicPhase(1);
@@ -146,7 +148,7 @@ export function LobbyScreen({
             </div>
           </form>
 
-          <div className="pt-2 border-t border-slate-800/80">
+          <div className="pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2.5">
             <button
               type="button"
               disabled={connecting}
@@ -158,6 +160,19 @@ export function LobbyScreen({
             >
               Modo Práctica (Solo)
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                synthAudio.unlock();
+                setHelpOpen(true);
+              }}
+              className="hud-bevel-sm flex items-center justify-center gap-2 border border-cyan-400/55 bg-slate-900/85 px-4 py-3 text-sm font-extrabold uppercase tracking-wider text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.14)] transition hover:bg-cyan-500/20 active:scale-[0.98] cursor-pointer"
+            >
+              <span className="flex h-5 w-5 items-center justify-center rounded-full border border-cyan-300/70 bg-cyan-500/20 font-mono text-xs font-black text-cyan-200">
+                ?
+              </span>
+              <span>¿Cómo jugar?</span>
+            </button>
           </div>
         </div>
 
@@ -167,6 +182,8 @@ export function LobbyScreen({
           </p>
         </footer>
       </div>
+
+      <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
 
       {debugEnabled && <PerfDebugOverlay stats={perfStats} />}
     </div>

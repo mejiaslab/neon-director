@@ -20,6 +20,7 @@ import type {
 import type { DefenderHand, DodgeDirection } from '../vr/input/defenderInput';
 import { type DefenderHudSnapshot, type RenderPerfStats, VrGameEngine } from '../vr/vrEngine';
 import { AudioModeButton } from './AudioModeButton';
+import { HelpModal } from './HelpModal';
 import { MatchEndModal } from './MatchEndModal';
 import { isDebugQueryEnabled, PerfDebugOverlay } from './PerfDebugOverlay';
 
@@ -102,6 +103,7 @@ export function VrView({
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchViewport());
   const [copied, setCopied] = useState(false);
   const [showControlsHelp, setShowControlsHelp] = useState(true);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [hudSnapshot, setHudSnapshot] = useState<DefenderHudSnapshot>(DEFAULT_HUD_SNAPSHOT);
   const [perfStats, setPerfStats] = useState<RenderPerfStats | null>(null);
   const [damageFlashActive, setDamageFlashActive] = useState(false);
@@ -211,8 +213,21 @@ export function VrView({
     }
   }, [matchResult]);
 
+  useEffect(() => {
+    if (xrActive || status === 'ended') {
+      setHelpOpen(false);
+    }
+  }, [xrActive, status]);
+
+  useEffect(() => {
+    const blocked = !xrActive && helpOpen;
+    engineRef.current?.setFlatInputBlocked(blocked);
+    engineRef.current?.setPracticePaused(mode === 'practice' && blocked);
+  }, [helpOpen, xrActive, mode]);
+
   const handleEnterVr = async () => {
     synthAudio.unlock();
+    setHelpOpen(false);
     await engineRef.current?.enterVr();
   };
 
@@ -355,6 +370,19 @@ export function VrView({
                 )}
 
                 <AudioModeButton compact />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    synthAudio.unlock();
+                    setHelpOpen(true);
+                  }}
+                  aria-label="Abrir ayuda"
+                  title="Cómo jugar"
+                  className="rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-black text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                >
+                  ?
+                </button>
 
                 <button
                   type="button"
@@ -505,6 +533,17 @@ export function VrView({
                       : '¡Listo!'}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  synthAudio.unlock();
+                  setHelpOpen(true);
+                }}
+                className="w-full rounded-xl border border-slate-700/90 bg-slate-900/75 py-2 text-xs font-bold text-cyan-200 transition hover:border-cyan-400/50 hover:bg-slate-900 cursor-pointer"
+              >
+                ? Ayuda / Cómo jugar
+              </button>
             </div>
           </div>
         )}
@@ -644,6 +683,14 @@ export function VrView({
       )}
 
       {!xrActive && debugEnabled && <PerfDebugOverlay stats={perfStats} />}
+
+      <HelpModal
+        isOpen={helpOpen && !xrActive}
+        onClose={() => setHelpOpen(false)}
+        currentRole="vr"
+        isPausedPractice={mode === 'practice' && status === 'playing'}
+        isXrPresenting={xrActive}
+      />
 
       {status === 'ended' && matchResult && (
         <MatchEndModal

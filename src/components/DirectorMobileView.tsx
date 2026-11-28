@@ -3,6 +3,7 @@ import { synthAudio } from '../audio/synthAudio';
 import {
   ATTACK_COSTS,
   COOLDOWNS_MS,
+  EMP_TAPS_TO_UNLOCK,
   INITIAL_ENERGY,
   MAX_ENERGY,
   MAX_SHIELD,
@@ -32,6 +33,7 @@ import type {
   VrTelemetryPayload,
 } from '../network/protocol';
 import { AudioModeButton } from './AudioModeButton';
+import { HelpModal } from './HelpModal';
 import { MatchEndModal } from './MatchEndModal';
 
 interface DirectorMobileViewProps {
@@ -153,6 +155,7 @@ export function DirectorMobileView({
   const [lockedCells, setLockedCells] = useState<CellLockState[]>([]);
   const [empGlitchActive, setEmpGlitchActive] = useState(false);
   const [showKeyHints, setShowKeyHints] = useState<boolean>(() => detectDesktopKeyboard());
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const centerAltRef = useRef(false);
   const lastAmmoTapRef = useRef<{ type: SphereAttackType; at: number } | null>(null);
@@ -186,6 +189,12 @@ export function DirectorMobileView({
       synthAudio.setMusicState('stopped');
     };
   }, []);
+
+  useEffect(() => {
+    if (status === 'ended') {
+      setHelpOpen(false);
+    }
+  }, [status]);
 
   // Reset match local timers when returning to waiting
   useEffect(() => {
@@ -266,7 +275,7 @@ export function DirectorMobileView({
         col: cell.col,
         row: cell.row,
         expiresAt: now + empEvent.lockDurationMs,
-        tapsRemaining: 3,
+        tapsRemaining: EMP_TAPS_TO_UNLOCK,
       })),
     );
 
@@ -388,12 +397,14 @@ export function DirectorMobileView({
 
   const shortcutHandlersRef = useRef({
     status,
+    helpOpen,
     handleAmmoSelect,
     handleCellPress,
     handleWallPress,
   });
   shortcutHandlersRef.current = {
     status,
+    helpOpen,
     handleAmmoSelect,
     handleCellPress,
     handleWallPress,
@@ -402,6 +413,7 @@ export function DirectorMobileView({
   // Optional desktop keyboard shortcuts (1-4 ammo, QWE/ASD/ZXC cells, ArrowUp/Left/Right walls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shortcutHandlersRef.current.helpOpen) return;
       if (shortcutHandlersRef.current.status !== 'playing') return;
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -516,6 +528,18 @@ export function DirectorMobileView({
                 {roomCode}
               </span>
               <AudioModeButton compact className="px-2 py-0.5 text-[10px]" />
+              <button
+                type="button"
+                onClick={() => {
+                  synthAudio.unlock();
+                  setHelpOpen(true);
+                }}
+                aria-label="Abrir ayuda"
+                title="Cómo jugar"
+                className="rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-black text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+              >
+                ?
+              </button>
               <button
                 type="button"
                 onClick={onExit}
@@ -920,6 +944,19 @@ export function DirectorMobileView({
                 </div>
               )}
 
+              {status === 'waiting' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    synthAudio.unlock();
+                    setHelpOpen(true);
+                  }}
+                  className="w-full rounded-xl border border-cyan-400/45 bg-cyan-500/10 py-2.5 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/20 cursor-pointer"
+                >
+                  ? Ayuda / Cómo jugar
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onExit}
@@ -930,6 +967,12 @@ export function DirectorMobileView({
             </div>
           </div>
         )}
+
+        <HelpModal
+          isOpen={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          currentRole="director"
+        />
 
         {status === 'ended' && matchResult && (
           <MatchEndModal

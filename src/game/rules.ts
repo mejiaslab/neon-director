@@ -1,4 +1,5 @@
 import {
+  PHASE_TIME_WINDOWS_SEC,
   PHASES,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
@@ -46,10 +47,10 @@ export function sanitizeRoomCode(raw: string): string {
  * Returns the phase configuration for a given elapsed match time in seconds.
  */
 export function getPhaseConfig(elapsedSec: number): PhaseConfig {
-  if (elapsedSec < 30) {
+  if (elapsedSec < PHASE_TIME_WINDOWS_SEC[1].endSec) {
     return PHASES[1];
   }
-  if (elapsedSec < 60) {
+  if (elapsedSec < PHASE_TIME_WINDOWS_SEC[2].endSec) {
     return PHASES[2];
   }
   return PHASES[3];

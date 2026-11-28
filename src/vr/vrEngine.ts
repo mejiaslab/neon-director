@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { synthAudio } from '../audio/synthAudio';
 import {
+  ATTACK_DAMAGE,
   CALIBRATION_DURATION_SEC,
   CEILING_OFFSET_M,
   DEFAULT_DESKTOP_HEAD_Y,
@@ -193,6 +194,8 @@ export class VrGameEngine {
   private lastFrameMs = performance.now();
   private lastTelemetryMs = 0;
   private lastStateBroadcastMs = 0;
+  private practicePaused = false;
+  private practiceClockMs = 0;
   private disposed = false;
 
   private xrSession: XRSession | null = null;
@@ -334,6 +337,8 @@ export class VrGameEngine {
         this.callbacks.onXrSessionChange?.(false);
       });
       await this.renderer.xr.setSession(session);
+      this.practicePaused = false;
+      this.flatInput.setInputBlocked(false);
       this.syncInputModeVisuals();
       this.callbacks.onXrSessionChange?.(true);
       return true;
@@ -345,6 +350,14 @@ export class VrGameEngine {
 
   public setTouchMode(isTouch: boolean): void {
     this.flatInput.setTouchMode(isTouch);
+  }
+
+  public setPracticePaused(paused: boolean): void {
+    this.practicePaused = paused;
+  }
+
+  public setFlatInputBlocked(blocked: boolean): void {
+    this.flatInput.setInputBlocked(blocked);
   }
 
   public setFlatActiveHand(hand: DefenderHand): void {
@@ -380,6 +393,7 @@ export class VrGameEngine {
     this.lastEmpComboMilestone = 0;
     this.lastHealComboMilestone = 0;
     this.elapsedMatchSec = 0;
+    this.practiceClockMs = 0;
     this.currentPhase = 1;
     this.bannerText = '';
     this.bannerRemainingSec = 0;
@@ -397,6 +411,7 @@ export class VrGameEngine {
     this.resetToWaiting();
     this.status = 'calibrating';
     this.calibrationRemainingSec = calibrationSec;
+    this.practiceClockMs = 0;
     this.lastCalibrationBeep = -1;
     this.localReady = true;
     synthAudio.unlock();
@@ -504,6 +519,16 @@ export class VrGameEngine {
 
     const xrActive = this.isXrPresenting();
     this.syncInputModeVisuals();
+
+    const isPausedPractice =
+      this.practicePaused && this.mode === 'practice' && !xrActive && this.status === 'playing';
+
+    if (isPausedPractice) {
+      this.flatInput.setCameraShakeOffset(0, 0, 0);
+      this.emitHudSnapshotIfChanged();
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
 
     // Update flat-screen-only camera shake (strictly disabled in WebXR)
     if (!xrActive && this.shakeRemainingSec > 0) {
@@ -616,8 +641,9 @@ export class VrGameEngine {
       this.tunnel.setBaseHeadY(this.baseHeadY);
       this.status = 'playing';
       this.elapsedMatchSec = 0;
+      this.practiceClockMs = 0;
       this.currentPhase = 1;
-      this.practiceDirector.reset(nowMs);
+      this.practiceDirector.reset(this.practiceClockMs);
       synthAudio.setMusicPhase(1);
       synthAudio.setMusicState('playing');
       synthAudio.playCountdown(true);
@@ -639,7 +665,8 @@ export class VrGameEngine {
     }
 
     if (this.mode === 'practice') {
-      const aiAttack = this.practiceDirector.update(dt, this.elapsedMatchSec, nowMs);
+      this.practiceClockMs += dt * 1000;
+      const aiAttack = this.practiceDirector.update(dt, this.elapsedMatchSec, this.practiceClockMs);
       if (aiAttack) {
         this.enqueueAttack(aiAttack);
       }
@@ -764,7 +791,7 @@ export class VrGameEngine {
             entity.type === 'wall_ceiling' && headPos.y > this.baseHeadY - CEILING_OFFSET_M;
 
           if (hitLeft || hitRight || hitCeiling) {
-            this.applyDamage(2, nowMs);
+            this.applyDamage(ATTACK_DAMAGE.wall, nowMs);
             if (!xrActive) {
               this.vibrateMobile(80);
             }
@@ -841,7 +868,7 @@ export class VrGameEngine {
 
         if (entity.z > 0.35) {
           this.totalTargets += 1;
-          this.applyDamage(1, nowMs);
+          this.applyDamage(ATTACK_DAMAGE.sphere, nowMs);
           this.entities.removeAt(i);
         }
         continue;
@@ -864,7 +891,7 @@ export class VrGameEngine {
 
       if (entity.z > STRIKE_ZONE_NEAR_Z) {
         this.totalTargets += 1;
-        this.applyDamage(1, nowMs);
+        this.applyDamage(ATTACK_DAMAGE.sphere, nowMs);
         this.vibrateMobile(45);
         this.entities.removeAt(i);
       }
@@ -921,7 +948,7 @@ export class VrGameEngine {
     hitDir: THREE.Vector3,
   ): void {
     this.totalTargets += 1;
-    this.applyDamage(1, nowMs);
+    this.applyDamage(ATTACK_DAMAGE.sphere, nowMs);
     this.triggerHitFeedback(hand, xrMode, 0.85, 120, 45);
     this.particles.burst(entity.group.position, 0xff3b5c, 18, 3.8, hitDir);
     this.vfx.spawnShockwave(entity.group.position, 0xff3b5c, 2.2, 0.25);
@@ -936,7 +963,7 @@ export class VrGameEngine {
     hand: DefenderHand,
     xrMode: boolean,
   ): void {
-    this.applyDamage(2, nowMs);
+    this.applyDamage(ATTACK_DAMAGE.bomb, nowMs);
     this.triggerHitFeedback(hand, xrMode, 0.9, 140, 80);
     synthAudio.playBombExplosion();
     this.particles.burst(entity.group.position, 0xff1e42, 34, 5.6);
@@ -979,7 +1006,7 @@ export class VrGameEngine {
         lockedCells,
         EMP_ENERGY_DRAIN,
         EMP_LOCK_DURATION_MS,
-        nowMs,
+        this.practiceClockMs,
       );
     }
     this.callbacks.onEmpTriggered?.(empPayload);

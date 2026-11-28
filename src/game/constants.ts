@@ -74,6 +74,21 @@ export const ATTACK_COSTS: Record<AttackType, number> = {
   wall_ceiling: 4,
 };
 
+export const ATTACK_DAMAGE = {
+  sphere: 1,
+  bomb: 2,
+  wall: 2,
+} as const;
+
+export const PHASE_TIME_WINDOWS_SEC: Record<
+  PhaseNumber,
+  { startSec: number; endSec: number }
+> = {
+  1: { startSec: 0, endSec: 30 },
+  2: { startSec: 30, endSec: 60 },
+  3: { startSec: 60, endSec: MATCH_DURATION_SEC },
+};
+
 export const COOLDOWNS_MS = {
   cell: 600,
   bomb: 1500,
