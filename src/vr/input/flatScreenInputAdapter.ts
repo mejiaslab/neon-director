@@ -6,6 +6,7 @@ import {
   FLAT_LEAN_OFFSET_X,
   STRIKE_ZONE_NEAR_Z,
 } from '../../game/constants';
+import { EnergyGloveVisual, GloveTrailPool } from '../gloveVisual';
 import {
   handToColor,
   type DefenderHand,
@@ -14,15 +15,13 @@ import {
 } from './defenderInput';
 
 interface FlatGloveVisual {
-  mesh: THREE.Group;
-  coreGeo: THREE.SphereGeometry;
-  coreMat: THREE.MeshBasicMaterial;
-  haloGeo: THREE.RingGeometry;
-  haloMat: THREE.MeshBasicMaterial;
+  glove: EnergyGloveVisual;
+  colorHex: number;
   punchElapsed: number;
   punchDuration: number;
   punchActive: boolean;
   punchTarget: THREE.Vector3;
+  trailCooldown: number;
 }
 
 export interface FlatScreenInputCallbacks {
@@ -43,6 +42,7 @@ export class FlatScreenInputAdapter {
 
   private readonly leftGlove: FlatGloveVisual;
   private readonly rightGlove: FlatGloveVisual;
+  private readonly trailPool = new GloveTrailPool();
   private readonly pressedKeys = new Set<string>();
   private readonly touchDodge: Record<DodgeDirection, boolean> = {
     left: false,
@@ -56,6 +56,9 @@ export class FlatScreenInputAdapter {
   private simHeadY = DEFAULT_DESKTOP_HEAD_Y;
   private cameraZ = 1.65;
   private currentAspect = 1.6;
+  private shakeX = 0;
+  private shakeY = 0;
+  private shakeRoll = 0;
 
   private readonly tmpLocalRest = new THREE.Vector3();
   private readonly tmpWorldRest = new THREE.Vector3();
@@ -64,6 +67,7 @@ export class FlatScreenInputAdapter {
     domElement: HTMLCanvasElement,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
+    haloTexture: THREE.Texture,
     callbacks: FlatScreenInputCallbacks,
   ) {
     this.domElement = domElement;
@@ -71,16 +75,17 @@ export class FlatScreenInputAdapter {
     this.camera = camera;
     this.callbacks = callbacks;
 
-    this.leftGlove = this.createGloveVisual(0x00f0ff);
-    this.rightGlove = this.createGloveVisual(0xff2bd6);
-    this.scene.add(this.leftGlove.mesh, this.rightGlove.mesh);
+    this.leftGlove = this.createGloveVisual(0x00f0ff, haloTexture);
+    this.rightGlove = this.createGloveVisual(0xff2bd6, haloTexture);
+    this.scene.add(this.leftGlove.glove.group, this.rightGlove.glove.group, this.trailPool.mesh);
 
     this.bindEvents();
   }
 
   public setVisible(visible: boolean): void {
-    this.leftGlove.mesh.visible = visible;
-    this.rightGlove.mesh.visible = visible;
+    this.leftGlove.glove.group.visible = visible;
+    this.rightGlove.glove.group.visible = visible;
+    this.trailPool.mesh.visible = visible;
   }
 
   public setTouchMode(isTouch: boolean): void {
@@ -103,9 +108,24 @@ export class FlatScreenInputAdapter {
     this.touchDodge[direction] = active;
   }
 
+  public setCameraShakeOffset(x: number, y: number, roll: number): void {
+    if (!this.callbacks.isEnabled()) {
+      this.shakeX = 0;
+      this.shakeY = 0;
+      this.shakeRoll = 0;
+      return;
+    }
+    this.shakeX = x;
+    this.shakeY = y;
+    this.shakeRoll = roll;
+  }
+
   public resetPose(baseHeadY: number): void {
     this.simHeadX = 0;
     this.simHeadY = baseHeadY;
+    this.shakeX = 0;
+    this.shakeY = 0;
+    this.shakeRoll = 0;
     this.pressedKeys.clear();
     this.touchDodge.left = false;
     this.touchDodge.right = false;
@@ -157,10 +177,13 @@ export class FlatScreenInputAdapter {
     const glove = hand === 'left' ? this.leftGlove : this.rightGlove;
     glove.punchActive = true;
     glove.punchElapsed = 0;
+    glove.trailCooldown = 0;
     glove.punchTarget.copy(targetWorldPoint);
   }
 
   public update(dt: number, baseHeadY: number): void {
+    this.trailPool.update(dt);
+
     if (!this.callbacks.isEnabled()) {
       return;
     }
@@ -193,8 +216,13 @@ export class FlatScreenInputAdapter {
     this.simHeadX += (targetX - this.simHeadX) * alpha;
     this.simHeadY += (targetY - this.simHeadY) * alpha;
 
-    this.camera.position.set(this.simHeadX, this.simHeadY, this.cameraZ);
+    this.camera.position.set(
+      this.simHeadX + this.shakeX,
+      this.simHeadY + this.shakeY,
+      this.cameraZ,
+    );
     this.camera.lookAt(this.simHeadX * 0.25, baseHeadY - 0.34, -6.5);
+    this.camera.rotation.z += this.shakeRoll;
     this.camera.updateMatrixWorld();
 
     this.updateGlove(this.leftGlove, 'left', dt);
@@ -213,47 +241,25 @@ export class FlatScreenInputAdapter {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
 
-    this.scene.remove(this.leftGlove.mesh, this.rightGlove.mesh);
-    for (const glove of [this.leftGlove, this.rightGlove]) {
-      glove.coreGeo.dispose();
-      glove.coreMat.dispose();
-      glove.haloGeo.dispose();
-      glove.haloMat.dispose();
-    }
+    this.scene.remove(this.leftGlove.glove.group, this.rightGlove.glove.group, this.trailPool.mesh);
+    this.leftGlove.glove.dispose();
+    this.rightGlove.glove.dispose();
+    this.trailPool.dispose();
   }
 
-  private createGloveVisual(hex: number): FlatGloveVisual {
-    const mesh = new THREE.Group();
-    const coreGeo = new THREE.SphereGeometry(0.068, 16, 12);
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: hex,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const haloGeo = new THREE.RingGeometry(0.088, 0.112, 24);
-    const haloMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.72,
-      side: THREE.DoubleSide,
-    });
-
-    mesh.add(new THREE.Mesh(coreGeo, coreMat), new THREE.Mesh(haloGeo, haloMat));
-
+  private createGloveVisual(hex: number, haloTexture: THREE.Texture): FlatGloveVisual {
     return {
-      mesh,
-      coreGeo,
-      coreMat,
-      haloGeo,
-      haloMat,
+      glove: new EnergyGloveVisual(hex, haloTexture, 0.85),
+      colorHex: hex,
       punchElapsed: 0,
       punchDuration: 0.18,
       punchActive: false,
       punchTarget: new THREE.Vector3(),
+      trailCooldown: 0,
     };
   }
 
-  private updateGlove(glove: FlatGloveVisual, hand: DefenderHand, dt: number): void {
+  private updateGlove(entry: FlatGloveVisual, hand: DefenderHand, dt: number): void {
     const isNarrow = this.currentAspect < 0.75;
     const baseOffsetX = isNarrow ? 0.22 : 0.32;
     const restX = hand === 'left' ? -baseOffsetX : baseOffsetX;
@@ -264,26 +270,33 @@ export class FlatScreenInputAdapter {
     this.tmpLocalRest.set(restX, restY, restZ);
     this.tmpWorldRest.copy(this.tmpLocalRest).applyMatrix4(this.camera.matrixWorld);
 
-    if (glove.punchActive) {
-      glove.punchElapsed += dt;
-      const t = Math.min(1, glove.punchElapsed / glove.punchDuration);
+    const mesh = entry.glove.group;
+    if (entry.punchActive) {
+      entry.punchElapsed += dt;
+      const t = Math.min(1, entry.punchElapsed / entry.punchDuration);
       const extendRatio = t < 0.38 ? t / 0.38 : 1 - (t - 0.38) / 0.62;
       const eased = 1 - Math.pow(1 - Math.max(0, extendRatio), 2.5);
 
-      glove.mesh.position.lerpVectors(this.tmpWorldRest, glove.punchTarget, eased);
-      glove.mesh.scale.setScalar(1 + 0.45 * eased);
-      glove.haloMat.opacity = 0.95;
+      mesh.position.lerpVectors(this.tmpWorldRest, entry.punchTarget, eased);
+      mesh.scale.setScalar(0.85 * (1 + 0.42 * eased));
+      entry.glove.update(dt, 1.0, 0.95);
+
+      entry.trailCooldown -= dt;
+      if (entry.trailCooldown <= 0) {
+        entry.trailCooldown = 0.018;
+        this.trailPool.emit(mesh.position, entry.colorHex);
+      }
 
       if (t >= 1) {
-        glove.punchActive = false;
+        entry.punchActive = false;
       }
     } else {
-      glove.mesh.position.copy(this.tmpWorldRest);
-      glove.mesh.scale.setScalar(isSelectedTouch ? 1.14 : 0.96);
-      glove.haloMat.opacity = isSelectedTouch ? 0.95 : 0.62;
+      mesh.position.copy(this.tmpWorldRest);
+      mesh.scale.setScalar(0.85 * (isSelectedTouch ? 1.14 : 0.96));
+      entry.glove.update(dt, isSelectedTouch ? 0.28 : 0.05, isSelectedTouch ? 0.88 : 0.5);
     }
 
-    glove.mesh.quaternion.copy(this.camera.quaternion);
+    mesh.quaternion.copy(this.camera.quaternion);
   }
 
   private readonly handlePointerDown = (e: PointerEvent): void => {

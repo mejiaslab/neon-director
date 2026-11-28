@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { synthAudio } from '../audio/synthAudio';
 import { INITIAL_SHIELD, MATCH_DURATION_SEC, MAX_SHIELD } from '../game/constants';
 import { formatClock } from '../game/rules';
@@ -18,8 +18,10 @@ import type {
   VrTelemetryPayload,
 } from '../network/protocol';
 import type { DefenderHand, DodgeDirection } from '../vr/input/defenderInput';
-import { type DefenderHudSnapshot, VrGameEngine } from '../vr/vrEngine';
+import { type DefenderHudSnapshot, type RenderPerfStats, VrGameEngine } from '../vr/vrEngine';
+import { AudioModeButton } from './AudioModeButton';
 import { MatchEndModal } from './MatchEndModal';
+import { isDebugQueryEnabled, PerfDebugOverlay } from './PerfDebugOverlay';
 
 interface VrViewProps {
   mode: GameMode;
@@ -54,6 +56,7 @@ const DEFAULT_HUD_SNAPSHOT: DefenderHudSnapshot = {
   bannerText: '',
   bannerColor: '#22d3ee',
   activeHand: 'left',
+  damageFlashToken: 0,
 };
 
 function detectTouchViewport(): boolean {
@@ -91,14 +94,17 @@ export function VrView({
     duck: new Set<number>(),
   });
 
+  const debugEnabled = useMemo(() => isDebugQueryEnabled(), []);
+
   const [vrSupported, setVrSupported] = useState<boolean | null>(null);
   const [xrActive, setXrActive] = useState(false);
   const [flatModeChosen, setFlatModeChosen] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchViewport());
-  const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showControlsHelp, setShowControlsHelp] = useState(true);
   const [hudSnapshot, setHudSnapshot] = useState<DefenderHudSnapshot>(DEFAULT_HUD_SNAPSHOT);
+  const [perfStats, setPerfStats] = useState<RenderPerfStats | null>(null);
+  const [damageFlashActive, setDamageFlashActive] = useState(false);
   const [activeDodges, setActiveDodges] = useState<Record<DodgeDirection, boolean>>({
     left: false,
     right: false,
@@ -146,6 +152,8 @@ export function VrView({
       onCalibrationComplete: () => callbacksRef.current.onMatchPlaying?.(),
       onXrSessionChange: (active) => setXrActive(active),
       onHudSnapshot: (snapshot) => setHudSnapshot(snapshot),
+      onPerfStats: (stats) => setPerfStats(stats),
+      debugEnabled,
     });
 
     engineRef.current = engine;
@@ -160,7 +168,16 @@ export function VrView({
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [debugEnabled]);
+
+  useEffect(() => {
+    if (hudSnapshot.damageFlashToken <= 0) {
+      return;
+    }
+    setDamageFlashActive(true);
+    const timer = window.setTimeout(() => setDamageFlashActive(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [hudSnapshot.damageFlashToken]);
 
   useEffect(() => {
     engineRef.current?.setTouchMode(isTouchDevice);
@@ -209,10 +226,6 @@ export function VrView({
     } catch {
       setCopied(false);
     }
-  };
-
-  const handleToggleMute = () => {
-    setMuted(synthAudio.toggleMute());
   };
 
   const handleSelectHand = useCallback((hand: DefenderHand) => {
@@ -268,10 +281,19 @@ export function VrView({
     <div
       className={`relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#05030e] text-slate-100 select-none touch-none ${touchEdgeAura}`}
     >
+      {/* Brief crimson HUD border flash on Defender damage (flat-screen only) */}
+      {!xrActive && damageFlashActive && (
+        <div
+          key={hudSnapshot.damageFlashToken}
+          aria-hidden="true"
+          className="damage-edge-flash pointer-events-none fixed inset-0 z-30 border-4 border-rose-500/85 shadow-[inset_0_0_52px_rgba(244,63,94,0.68)]"
+        />
+      )}
+
       {/* 1. Flat-screen compact translucent top HUD (completely hidden during WebXR) */}
       {!xrActive && (
         <header className="pointer-events-none fixed inset-x-0 top-0 z-20 px-2.5 pt-2 sm:px-4 sm:pt-3">
-          <div className="pointer-events-auto mx-auto max-w-4xl space-y-1.5 rounded-xl border border-slate-800/85 bg-slate-950/75 px-3 py-2 backdrop-blur-md">
+          <div className="pointer-events-auto mx-auto max-w-4xl space-y-1.5 rounded-xl border border-cyan-400/30 bg-slate-950/75 px-3 py-2 shadow-[0_0_24px_rgba(34,211,238,0.12)] backdrop-blur-md">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-lg sm:text-xl font-black text-white">
@@ -332,13 +354,7 @@ export function VrView({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  className="rounded-lg border border-slate-700 bg-slate-900/90 px-2 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800 cursor-pointer"
-                >
-                  {muted ? 'Audio OFF' : 'Audio ON'}
-                </button>
+                <AudioModeButton compact />
 
                 <button
                   type="button"
@@ -412,7 +428,7 @@ export function VrView({
         {/* Waiting / Entry Mode Overlay (only outside WebXR) */}
         {!xrActive && status === 'waiting' && hudSnapshot.status === 'waiting' && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4 pt-16">
-            <div className="pointer-events-auto w-full max-w-sm space-y-4 rounded-2xl border border-cyan-400/35 bg-slate-950/85 p-5 text-center shadow-[0_0_40px_rgba(34,211,238,0.18)] backdrop-blur-md">
+            <div className="pointer-events-auto hud-bevel w-full max-w-sm space-y-4 border border-cyan-400/40 bg-slate-950/80 p-5 text-center shadow-[0_0_40px_rgba(34,211,238,0.2)] backdrop-blur-md">
               {mode === 'multiplayer' ? (
                 <div className="space-y-2">
                   <div className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
@@ -456,14 +472,14 @@ export function VrView({
                   <button
                     type="button"
                     onClick={() => void handleEnterVr()}
-                    className="w-full rounded-xl bg-gradient-to-r from-fuchsia-600 to-purple-600 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-fuchsia-500/25 transition active:scale-[0.98] cursor-pointer"
+                    className="hud-bevel-sm w-full bg-gradient-to-r from-fuchsia-600 to-purple-600 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-fuchsia-500/25 transition active:scale-[0.98] cursor-pointer"
                   >
                     Entrar en VR (Quest)
                   </button>
                   <button
                     type="button"
                     onClick={handleChooseFlatScreen}
-                    className="w-full rounded-xl border border-cyan-400/50 bg-cyan-500/15 py-3 text-sm font-bold text-cyan-200 hover:bg-cyan-500/25 transition active:scale-[0.98] cursor-pointer"
+                    className="hud-bevel-sm w-full border border-cyan-400/50 bg-cyan-500/15 py-3 text-sm font-bold text-cyan-200 hover:bg-cyan-500/25 transition active:scale-[0.98] cursor-pointer"
                   >
                     Jugar en pantalla (Móvil / PC)
                   </button>
@@ -476,7 +492,7 @@ export function VrView({
                     onToggleReady();
                   }}
                   disabled={mode === 'multiplayer' && !peerConnected}
-                  className={`w-full rounded-xl py-3.5 text-sm font-extrabold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  className={`hud-bevel-sm w-full py-3.5 text-sm font-extrabold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     localReady
                       ? 'bg-emerald-500 text-slate-950'
                       : 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-500/30'
@@ -499,7 +515,7 @@ export function VrView({
           hudSnapshot.status === 'calibrating' &&
           hudSnapshot.calibrationCountdown > 0 && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
-            <div className="rounded-2xl border border-amber-400/45 bg-slate-950/80 px-8 py-6 text-center backdrop-blur-md">
+            <div className="hud-bevel border border-amber-400/45 bg-slate-950/80 px-8 py-6 text-center backdrop-blur-md">
               <div className="text-xs font-bold uppercase tracking-widest text-amber-300">
                 ¡Prepárate!
               </div>
@@ -626,6 +642,8 @@ export function VrView({
           </div>
         </section>
       )}
+
+      {!xrActive && debugEnabled && <PerfDebugOverlay stats={perfStats} />}
 
       {status === 'ended' && matchResult && (
         <MatchEndModal

@@ -18,18 +18,39 @@ export interface VrHudState {
   bannerText: string;
   bannerColor: string;
   winner: MatchWinner | null;
+  damageFlash: boolean;
+  debugLine: string;
 }
 
 /**
  * Renders a crisp Spanish HUD onto a 3D floating canvas plane above the neon tunnel.
- * Uses dirty-flag checking so textures only re-upload when visible values change.
+ * Uses primitive dirty-flag checking so textures only re-upload when visible values change
+ * with zero per-frame allocations.
  */
 export class VrHud3D {
   public readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
-  private lastSignature = '';
+
+  private prevRoomCode = '';
+  private prevMode: GameMode | '' = '';
+  private prevStatus: MatchStatus | '' = '';
+  private prevPhase = -1;
+  private prevRoundedTime = -1;
+  private prevCalCountdown = -1;
+  private prevShield = -1;
+  private prevMaxShield = -1;
+  private prevCombo = -1;
+  private prevRoundedAcc = -1;
+  private prevPeerConnected = false;
+  private prevLocalReady = false;
+  private prevBannerText = '';
+  private prevBannerColor = '';
+  private prevWinner: MatchWinner | null = null;
+  private prevDamageFlash = false;
+  private prevDebugLine = '';
+  private initialized = false;
 
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -61,28 +82,49 @@ export class VrHud3D {
   public update(state: VrHudState): void {
     const roundedTime = Math.ceil(state.timeRemainingSec);
     const roundedAcc = Math.round(state.accuracy);
-    const signature = [
-      state.roomCode,
-      state.mode,
-      state.status,
-      state.phase,
-      roundedTime,
-      state.calibrationCountdown,
-      state.shield,
-      state.maxShield,
-      state.combo,
-      roundedAcc,
-      state.peerConnected ? '1' : '0',
-      state.localReady ? '1' : '0',
-      state.bannerText,
-      state.bannerColor,
-      state.winner ?? '',
-    ].join('|');
 
-    if (signature === this.lastSignature) {
+    if (
+      this.initialized &&
+      state.roomCode === this.prevRoomCode &&
+      state.mode === this.prevMode &&
+      state.status === this.prevStatus &&
+      state.phase === this.prevPhase &&
+      roundedTime === this.prevRoundedTime &&
+      state.calibrationCountdown === this.prevCalCountdown &&
+      state.shield === this.prevShield &&
+      state.maxShield === this.prevMaxShield &&
+      state.combo === this.prevCombo &&
+      roundedAcc === this.prevRoundedAcc &&
+      state.peerConnected === this.prevPeerConnected &&
+      state.localReady === this.prevLocalReady &&
+      state.bannerText === this.prevBannerText &&
+      state.bannerColor === this.prevBannerColor &&
+      state.winner === this.prevWinner &&
+      state.damageFlash === this.prevDamageFlash &&
+      state.debugLine === this.prevDebugLine
+    ) {
       return;
     }
-    this.lastSignature = signature;
+
+    this.initialized = true;
+    this.prevRoomCode = state.roomCode;
+    this.prevMode = state.mode;
+    this.prevStatus = state.status;
+    this.prevPhase = state.phase;
+    this.prevRoundedTime = roundedTime;
+    this.prevCalCountdown = state.calibrationCountdown;
+    this.prevShield = state.shield;
+    this.prevMaxShield = state.maxShield;
+    this.prevCombo = state.combo;
+    this.prevRoundedAcc = roundedAcc;
+    this.prevPeerConnected = state.peerConnected;
+    this.prevLocalReady = state.localReady;
+    this.prevBannerText = state.bannerText;
+    this.prevBannerColor = state.bannerColor;
+    this.prevWinner = state.winner;
+    this.prevDamageFlash = state.damageFlash;
+    this.prevDebugLine = state.debugLine;
+
     this.draw(state, roundedTime, roundedAcc);
     this.texture.needsUpdate = true;
   }
@@ -101,15 +143,25 @@ export class VrHud3D {
     ctx.clearRect(0, 0, w, h);
 
     // Translucent dark neon panel background
-    ctx.fillStyle = 'rgba(7, 5, 22, 0.84)';
+    ctx.fillStyle = state.damageFlash ? 'rgba(56, 8, 24, 0.88)' : 'rgba(7, 5, 22, 0.84)';
     this.roundRect(ctx, 12, 12, w - 24, h - 24, 24);
     ctx.fill();
 
-    // Glowing border (gold when combo is high)
-    ctx.lineWidth = state.combo >= 6 ? 5 : 3;
-    ctx.strokeStyle = state.combo >= 6 ? '#facc15' : '#22d3ee';
+    // Glowing border (crimson on damage flash, gold on high combo)
+    ctx.save();
+    ctx.lineWidth = state.damageFlash ? 7 : state.combo >= 6 ? 5 : 3;
+    ctx.strokeStyle = state.damageFlash
+      ? '#ff1e42'
+      : state.combo >= 6
+        ? '#facc15'
+        : '#22d3ee';
+    if (state.damageFlash) {
+      ctx.shadowColor = '#ff1e42';
+      ctx.shadowBlur = 18;
+    }
     this.roundRect(ctx, 12, 12, w - 24, h - 24, 24);
     ctx.stroke();
+    ctx.restore();
 
     // Top row: Room / Mode | Phase | Clock
     ctx.textBaseline = 'middle';
@@ -211,6 +263,13 @@ export class VrHud3D {
       ctx.font = '600 22px system-ui, sans-serif';
       ctx.fillStyle = '#64748b';
       ctx.fillText('CIAN: MANO IZQ · MAGENTA: MANO DER · EVITA BOMBAS ROJAS Y MUROS', w / 2, 286);
+    }
+
+    if (state.debugLine) {
+      ctx.textAlign = 'right';
+      ctx.font = '700 18px monospace';
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillText(state.debugLine, w - 34, h - 30);
     }
   }
 

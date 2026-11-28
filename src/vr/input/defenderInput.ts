@@ -17,6 +17,7 @@ export interface VrHandPose {
   hand: DefenderHand;
   color: HandColor;
   worldPos: THREE.Vector3;
+  velocityDir: THREE.Vector3;
   speedMps: number;
 }
 

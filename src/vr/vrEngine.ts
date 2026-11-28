@@ -41,8 +41,8 @@ import type {
   VrStateUpdatePayload,
   VrTelemetryPayload,
 } from '../network/protocol';
-import { AttackEntityManager, type ActiveAttackEntity } from './entities';
-import { VrHud3D } from './hudCanvas';
+import { AttackEntityManager, type ActiveAttackEntity, type FeintMidpointEvent } from './entities';
+import { VrHud3D, type VrHudState } from './hudCanvas';
 import {
   type DefenderHand,
   type DodgeDirection,
@@ -51,7 +51,9 @@ import {
 import { FlatScreenInputAdapter } from './input/flatScreenInputAdapter';
 import { WebXRInputAdapter } from './input/webXrInputAdapter';
 import { ParticlePool } from './particles';
+import { SynthTextureAtlas } from './synthTextures';
 import { NeonTunnel } from './tunnelScene';
+import { VfxManager } from './vfxPools';
 
 interface WebXRCapableNavigator {
   xr?: {
@@ -61,6 +63,12 @@ interface WebXRCapableNavigator {
       options?: { optionalFeatures?: string[] },
     ): Promise<XRSession>;
   };
+}
+
+export interface RenderPerfStats {
+  fps: number;
+  drawCalls: number;
+  triangles: number;
 }
 
 export interface DefenderHudSnapshot {
@@ -75,6 +83,7 @@ export interface DefenderHudSnapshot {
   bannerText: string;
   bannerColor: string;
   activeHand: DefenderHand;
+  damageFlashToken: number;
 }
 
 export interface VrEngineCallbacks {
@@ -86,24 +95,31 @@ export interface VrEngineCallbacks {
   onCalibrationComplete?: () => void;
   onXrSessionChange?: (active: boolean) => void;
   onHudSnapshot?: (snapshot: DefenderHudSnapshot) => void;
+  onPerfStats?: (stats: RenderPerfStats) => void;
+  debugEnabled?: boolean;
 }
 
 const GLOVE_RADIUS = 0.24;
 
 /**
  * Shared Three.js game engine orchestrating match state, waves, scoring, EMP,
- * and telemetry across both WebXR (Meta Quest 3S) and flat-screen adapters.
+ * procedural VFX juice, and telemetry across WebXR (Meta Quest 3S) and flat-screen adapters.
  */
 export class VrGameEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: VrEngineCallbacks;
+  private readonly debugEnabled: boolean;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
+  private readonly sceneBgColor = new THREE.Color(0x050718);
+  private readonly sceneFog: THREE.FogExp2;
   private readonly camera: THREE.PerspectiveCamera;
 
+  private readonly textures: SynthTextureAtlas;
   private readonly tunnel: NeonTunnel;
   private readonly entities: AttackEntityManager;
   private readonly particles: ParticlePool;
+  private readonly vfx: VfxManager;
   private readonly hud: VrHud3D;
   private readonly practiceDirector = new PracticeWaveDirector();
 
@@ -112,9 +128,15 @@ export class VrGameEngine {
   private readonly raycaster = new THREE.Raycaster();
   private readonly resizeObserver: ResizeObserver | null = null;
 
+  // Pre-allocated scratch math helpers (zero hot allocations in tick)
   private readonly tmpHeadPos = new THREE.Vector3();
   private readonly tmpNdc = new THREE.Vector2();
   private readonly tmpFallbackTarget = new THREE.Vector3();
+  private readonly tmpImpactPos = new THREE.Vector3();
+  private readonly tmpHitDir = new THREE.Vector3();
+  private readonly tmpArcFrom = new THREE.Vector3();
+  private readonly tmpArcTo = new THREE.Vector3();
+  private readonly vrHudStateScratch: VrHudState;
 
   private mode: GameMode = 'multiplayer';
   private roomCode = '----';
@@ -142,10 +164,35 @@ export class VrGameEngine {
   private bannerColor = '#facc15';
   private bannerRemainingSec = 0;
 
+  // Flat-screen-only camera shake & HUD damage flash state
+  private shakeRemainingSec = 0;
+  private shakeDurationSec = 0.2;
+  private shakeMagnitude = 0;
+  private hudDamageFlashRemainingSec = 0;
+  private damageFlashToken = 0;
+
+  // Cached HUD snapshot primitives for zero-allocation diffing
+  private hudSnapshotInit = false;
+  private prevSnapStatus: MatchStatus | '' = '';
+  private prevSnapPhase = -1;
+  private prevSnapTime = -1;
+  private prevSnapCal = -1;
+  private prevSnapShield = -1;
+  private prevSnapCombo = -1;
+  private prevSnapAcc = -1;
+  private prevSnapBannerText = '';
+  private prevSnapBannerColor = '';
+  private prevSnapHand: DefenderHand | '' = '';
+  private prevSnapDamageToken = -1;
+
+  // Performance sampling state (?debug=1)
+  private perfFrameCount = 0;
+  private perfAccumSec = 0;
+  private debugLine = '';
+
   private lastFrameMs = performance.now();
   private lastTelemetryMs = 0;
   private lastStateBroadcastMs = 0;
-  private lastHudSignature = '';
   private disposed = false;
 
   private xrSession: XRSession | null = null;
@@ -153,56 +200,91 @@ export class VrGameEngine {
   constructor(container: HTMLElement, callbacks: VrEngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
+    this.debugEnabled = callbacks.debugEnabled ?? false;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x05030e);
-    this.scene.fog = new THREE.FogExp2(0x05030e, 0.045);
+    this.scene.background = this.sceneBgColor;
+    this.sceneFog = new THREE.FogExp2(0x050718, 0.025);
+    this.scene.fog = this.sceneFog;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(72, width / height, 0.05, 45);
+    this.camera = new THREE.PerspectiveCamera(72, width / height, 0.05, 75);
     this.camera.position.set(0, DEFAULT_DESKTOP_HEAD_Y, 1.65);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.shadowMap.enabled = false;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.xr.enabled = true;
     container.appendChild(this.renderer.domElement);
 
     const hemi = new THREE.HemisphereLight(0x8be9fd, 0x240b36, 1.35);
-    const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.85);
     dir.position.set(1.5, 4, 2);
     this.scene.add(hemi, dir);
 
-    this.tunnel = new NeonTunnel();
-    this.entities = new AttackEntityManager();
+    this.textures = new SynthTextureAtlas();
+    this.tunnel = new NeonTunnel(this.textures);
+    this.entities = new AttackEntityManager(this.textures);
     this.particles = new ParticlePool();
+    this.vfx = new VfxManager();
     this.hud = new VrHud3D();
 
     this.scene.add(this.tunnel.group);
     this.scene.add(this.entities.root);
     this.scene.add(this.particles.mesh);
+    this.scene.add(this.vfx.root);
     this.scene.add(this.hud.mesh);
 
-    this.webXrInput = new WebXRInputAdapter(this.renderer, this.scene, () => {
-      if (this.status === 'waiting') {
-        this.callbacks.onVrTriggerReady?.();
-      }
-    });
+    this.vrHudStateScratch = {
+      roomCode: this.roomCode,
+      mode: this.mode,
+      status: this.status,
+      phase: this.currentPhase,
+      timeRemainingSec: MATCH_DURATION_SEC,
+      calibrationCountdown: CALIBRATION_DURATION_SEC,
+      shield: INITIAL_SHIELD,
+      maxShield: MAX_SHIELD,
+      combo: 0,
+      accuracy: 100,
+      peerConnected: false,
+      localReady: false,
+      bannerText: '',
+      bannerColor: '#facc15',
+      winner: null,
+      damageFlash: false,
+      debugLine: '',
+    };
+
+    this.webXrInput = new WebXRInputAdapter(
+      this.renderer,
+      this.scene,
+      this.textures.haloTexture,
+      () => {
+        if (this.status === 'waiting') {
+          this.callbacks.onVrTriggerReady?.();
+        }
+      },
+    );
 
     this.flatInput = new FlatScreenInputAdapter(
       this.renderer.domElement,
       this.scene,
       this.camera,
+      this.textures.haloTexture,
       {
         onStrike: (req) => this.handleFlatStrike(req),
         onActiveHandChange: () => this.emitHudSnapshotIfChanged(),
         isEnabled: () => !this.isXrPresenting(),
       },
     );
+
+    synthAudio.setMusicPhase(1);
+    synthAudio.setMusicState('ambient');
 
     this.syncInputModeVisuals();
     this.handleResize();
@@ -301,8 +383,12 @@ export class VrGameEngine {
     this.currentPhase = 1;
     this.bannerText = '';
     this.bannerRemainingSec = 0;
+    this.shakeRemainingSec = 0;
+    this.hudDamageFlashRemainingSec = 0;
     this.entities.clear();
-    this.tunnel.setPhasePalette(1);
+    this.tunnel.setPhasePalette(1, true);
+    synthAudio.setMusicPhase(1);
+    synthAudio.setMusicState('ambient');
     this.flatInput.resetPose(this.baseHeadY);
     this.emitHudSnapshotIfChanged();
   }
@@ -314,6 +400,7 @@ export class VrGameEngine {
     this.lastCalibrationBeep = -1;
     this.localReady = true;
     synthAudio.unlock();
+    synthAudio.setMusicState('ambient');
     this.emitHudSnapshotIfChanged();
   }
 
@@ -353,6 +440,7 @@ export class VrGameEngine {
     this.status = 'ended';
     this.winner = payload.winner;
     this.entities.clear();
+    synthAudio.setMusicState('stopped');
     synthAudio.playMatchEnd(payload.winner === 'vr');
     this.emitHudSnapshotIfChanged();
   }
@@ -365,6 +453,8 @@ export class VrGameEngine {
     window.removeEventListener('resize', this.handleResize);
     this.resizeObserver?.disconnect();
 
+    synthAudio.setMusicState('stopped');
+
     this.webXrInput.dispose();
     this.flatInput.dispose();
 
@@ -376,7 +466,9 @@ export class VrGameEngine {
     this.tunnel.dispose();
     this.entities.dispose();
     this.particles.dispose();
+    this.vfx.dispose();
     this.hud.dispose();
+    this.textures.dispose();
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentElement === this.container) {
@@ -410,16 +502,44 @@ export class VrGameEngine {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
+    const xrActive = this.isXrPresenting();
     this.syncInputModeVisuals();
 
-    if (this.isXrPresenting()) {
+    // Update flat-screen-only camera shake (strictly disabled in WebXR)
+    if (!xrActive && this.shakeRemainingSec > 0) {
+      this.shakeRemainingSec = Math.max(0, this.shakeRemainingSec - dt);
+      const ratio = this.shakeRemainingSec / this.shakeDurationSec;
+      const amp = this.shakeMagnitude * ratio;
+      this.flatInput.setCameraShakeOffset(
+        (Math.random() - 0.5) * 2 * amp,
+        (Math.random() - 0.5) * 2 * amp,
+        (Math.random() - 0.5) * amp * 0.45,
+      );
+    } else {
+      this.flatInput.setCameraShakeOffset(0, 0, 0);
+    }
+
+    if (this.hudDamageFlashRemainingSec > 0) {
+      this.hudDamageFlashRemainingSec = Math.max(0, this.hudDamageFlashRemainingSec - dt);
+    }
+
+    if (xrActive) {
       this.webXrInput.update(dt);
     } else {
       this.flatInput.update(dt, this.baseHeadY);
     }
 
-    this.tunnel.update(dt);
+    const activeSpeedMps =
+      this.status === 'playing' ? getPhaseConfig(this.elapsedMatchSec).speedMps : 4.5;
+    const beatIntensity = synthAudio.getBeatIntensity();
+
+    this.tunnel.update(dt, activeSpeedMps, beatIntensity);
+    const bgColor = this.tunnel.getCurrentBgColor();
+    this.sceneBgColor.copy(bgColor);
+    this.sceneFog.color.copy(bgColor);
+
     this.particles.update(dt);
+    this.vfx.update(dt);
 
     if (this.bannerRemainingSec > 0) {
       this.bannerRemainingSec -= dt;
@@ -439,24 +559,40 @@ export class VrGameEngine {
       this.emitTelemetry(nowMs);
     }
 
-    if (this.isXrPresenting()) {
-      this.hud.update({
-        roomCode: this.roomCode,
-        mode: this.mode,
-        status: this.status,
-        phase: this.currentPhase,
-        timeRemainingSec: Math.max(0, MATCH_DURATION_SEC - this.elapsedMatchSec),
-        calibrationCountdown: Math.ceil(this.calibrationRemainingSec),
-        shield: this.shield,
-        maxShield: MAX_SHIELD,
-        combo: this.combo,
-        accuracy: this.getAccuracyPercent(),
-        peerConnected: this.peerConnected,
-        localReady: this.localReady,
-        bannerText: this.bannerText,
-        bannerColor: this.bannerColor,
-        winner: this.winner,
-      });
+    if (this.debugEnabled) {
+      this.perfFrameCount += 1;
+      this.perfAccumSec += dt;
+      if (this.perfAccumSec >= 0.4) {
+        const fps = Math.round(this.perfFrameCount / this.perfAccumSec);
+        const drawCalls = this.renderer.info.render.calls;
+        const triangles = this.renderer.info.render.triangles;
+        this.debugLine = `${fps} FPS · ${drawCalls} DC`;
+        this.callbacks.onPerfStats?.({ fps, drawCalls, triangles });
+        this.perfFrameCount = 0;
+        this.perfAccumSec = 0;
+      }
+    }
+
+    if (xrActive) {
+      const s = this.vrHudStateScratch;
+      s.roomCode = this.roomCode;
+      s.mode = this.mode;
+      s.status = this.status;
+      s.phase = this.currentPhase;
+      s.timeRemainingSec = Math.max(0, MATCH_DURATION_SEC - this.elapsedMatchSec);
+      s.calibrationCountdown = Math.ceil(this.calibrationRemainingSec);
+      s.shield = this.shield;
+      s.maxShield = MAX_SHIELD;
+      s.combo = this.combo;
+      s.accuracy = this.getAccuracyPercent();
+      s.peerConnected = this.peerConnected;
+      s.localReady = this.localReady;
+      s.bannerText = this.bannerText;
+      s.bannerColor = this.bannerColor;
+      s.winner = this.winner;
+      s.damageFlash = this.hudDamageFlashRemainingSec > 0;
+      s.debugLine = this.debugEnabled ? this.debugLine : '';
+      this.hud.update(s);
     } else {
       this.emitHudSnapshotIfChanged();
     }
@@ -482,6 +618,8 @@ export class VrGameEngine {
       this.elapsedMatchSec = 0;
       this.currentPhase = 1;
       this.practiceDirector.reset(nowMs);
+      synthAudio.setMusicPhase(1);
+      synthAudio.setMusicState('playing');
       synthAudio.playCountdown(true);
       this.showBanner('¡OLEADAS ACTIVAS!', '#22d3ee', 1.4);
       this.emitStateUpdate(nowMs, true);
@@ -496,6 +634,7 @@ export class VrGameEngine {
     if (phaseCfg.phase !== this.currentPhase) {
       this.currentPhase = phaseCfg.phase;
       this.tunnel.setPhasePalette(this.currentPhase);
+      synthAudio.setMusicPhase(this.currentPhase);
       this.showBanner(`¡FASE ${this.currentPhase}!`, '#e879f9', 1.8);
     }
 
@@ -506,10 +645,7 @@ export class VrGameEngine {
       }
     }
 
-    this.entities.step(dt, phaseCfg.speedMps, !this.isXrPresenting(), (feintEntity) => {
-      synthAudio.playFeintShift();
-      this.particles.burst(feintEntity.group.position, 0xffffff, 12, 3.0);
-    });
+    this.entities.step(dt, phaseCfg.speedMps, !this.isXrPresenting(), this.handleFeintMidpoint);
 
     this.evaluateCollisions(nowMs);
 
@@ -527,6 +663,15 @@ export class VrGameEngine {
       this.emitStateUpdate(nowMs, false);
     }
   }
+
+  private readonly handleFeintMidpoint = (evt: FeintMidpointEvent): void => {
+    synthAudio.playFeintShift();
+    this.tmpArcFrom.set(evt.fromX, evt.entity.y, evt.entity.z);
+    this.tmpArcTo.set(evt.toX, evt.entity.y, evt.entity.z);
+    const arcHex = evt.entity.color === 'cyan' ? 0x00f0ff : 0xff2bd6;
+    this.vfx.spawnFeintArc(this.tmpArcFrom, this.tmpArcTo, arcHex);
+    this.particles.burst(evt.entity.group.position, 0xffffff, 12, 3.2);
+  };
 
   private handleFlatStrike(req: FlatStrikeRequest): void {
     if (this.isXrPresenting()) {
@@ -568,15 +713,16 @@ export class VrGameEngine {
     }
 
     this.flatInput.triggerPunch(req.hand, entity.group.position);
+    this.tmpHitDir.copy(this.raycaster.ray.direction);
 
     if (entity.type === 'bomb') {
       this.resolveBombHit(idx, entity, req.timestampMs, req.hand, false);
     } else if (entity.isGolden) {
-      this.resolveGoldenEmpHit(entity, req.timestampMs, req.hand, false);
+      this.resolveGoldenEmpHit(entity, req.timestampMs, req.hand, false, this.tmpHitDir);
     } else if (req.color === entity.color) {
-      this.resolveValidSphereHit(idx, entity, req.timestampMs, req.hand, false);
+      this.resolveValidSphereHit(idx, entity, req.timestampMs, req.hand, false, this.tmpHitDir);
     } else {
-      this.resolveWrongHandHit(idx, entity, req.timestampMs, req.hand, false);
+      this.resolveWrongHandHit(idx, entity, req.timestampMs, req.hand, false, this.tmpHitDir);
     }
 
     if (this.shield <= 0) {
@@ -599,6 +745,7 @@ export class VrGameEngine {
       if (entity.reversing) {
         if (entity.z <= -TUNNEL_DEPTH_M) {
           this.particles.burst(entity.group.position, 0xffd700, 34, 5.5);
+          this.vfx.spawnShockwave(entity.group.position, 0xffd700, 4.2, 0.3);
           this.entities.removeAt(i);
         }
         continue;
@@ -621,7 +768,9 @@ export class VrGameEngine {
             if (!xrActive) {
               this.vibrateMobile(80);
             }
-            this.particles.burst(new THREE.Vector3(headPos.x, headPos.y, -0.3), 0xff4d6d, 24, 4.2);
+            this.tmpImpactPos.set(headPos.x, headPos.y, -0.3);
+            this.particles.burst(this.tmpImpactPos, 0xff4d6d, 26, 4.4);
+            this.vfx.spawnShockwave(this.tmpImpactPos, 0xff1e42, 3.2, 0.26);
             this.entities.removeAt(i);
             continue;
           }
@@ -652,7 +801,8 @@ export class VrGameEngine {
           const leftValid = touchedLeft && leftHand.speedMps > EMP_HIT_MIN_SPEED;
           const rightValid = touchedRight && rightHand.speedMps > EMP_HIT_MIN_SPEED;
           if (leftValid || rightValid) {
-            this.resolveGoldenEmpHit(entity, nowMs, leftValid ? 'left' : 'right', true);
+            const handPose = leftValid ? leftHand : rightHand;
+            this.resolveGoldenEmpHit(entity, nowMs, handPose.hand, true, handPose.velocityDir);
             continue;
           }
           if (entity.z > 0.35) {
@@ -665,12 +815,26 @@ export class VrGameEngine {
         const hitByRight = touchedRight && rightHand.speedMps > NORMAL_HIT_MIN_SPEED;
 
         if (hitByLeft || hitByRight) {
-          const usedHand: DefenderHand = hitByLeft ? 'left' : 'right';
+          const usedHandPose = hitByLeft ? leftHand : rightHand;
           const handColor = hitByLeft ? 'cyan' : 'magenta';
           if (handColor === entity.color) {
-            this.resolveValidSphereHit(i, entity, nowMs, usedHand, true);
+            this.resolveValidSphereHit(
+              i,
+              entity,
+              nowMs,
+              usedHandPose.hand,
+              true,
+              usedHandPose.velocityDir,
+            );
           } else {
-            this.resolveWrongHandHit(i, entity, nowMs, usedHand, true);
+            this.resolveWrongHandHit(
+              i,
+              entity,
+              nowMs,
+              usedHandPose.hand,
+              true,
+              usedHandPose.velocityDir,
+            );
           }
           continue;
         }
@@ -713,16 +877,38 @@ export class VrGameEngine {
     nowMs: number,
     hand: DefenderHand,
     xrMode: boolean,
+    hitDir: THREE.Vector3,
   ): void {
     this.registerHit(nowMs);
     this.triggerHitFeedback(hand, xrMode, 0.65, 70, 25);
     synthAudio.playHit(this.combo);
-    this.particles.burst(
+
+    const colorHex = entity.color === 'cyan' ? 0x00f0ff : 0xff2bd6;
+    this.particles.burst(entity.group.position, colorHex, 22, 4.6, hitDir);
+    this.vfx.spawnShockwave(entity.group.position, colorHex, 2.8, 0.25);
+
+    const label =
+      this.combo === 20
+        ? 'x20'
+        : this.combo === 15
+          ? 'x15'
+          : this.combo === 10
+            ? 'x10'
+            : this.combo === 5
+              ? 'x5'
+              : entity.type === 'cross' || entity.type === 'feint'
+                ? '+150'
+                : '+100';
+    this.vfx.spawnFloatingText(
       entity.group.position,
-      entity.color === 'cyan' ? 0x00f0ff : 0xff2bd6,
-      20,
-      4.2,
+      label,
+      this.combo >= 10 ? 0xfacc15 : colorHex,
     );
+
+    if (!xrMode) {
+      this.triggerFlatScreenShake(0.016, 0.08);
+    }
+
     this.entities.removeAt(entityIndex);
   }
 
@@ -732,11 +918,14 @@ export class VrGameEngine {
     nowMs: number,
     hand: DefenderHand,
     xrMode: boolean,
+    hitDir: THREE.Vector3,
   ): void {
     this.totalTargets += 1;
     this.applyDamage(1, nowMs);
     this.triggerHitFeedback(hand, xrMode, 0.85, 120, 45);
-    this.particles.burst(entity.group.position, 0xff3b5c, 18, 3.8);
+    this.particles.burst(entity.group.position, 0xff3b5c, 18, 3.8, hitDir);
+    this.vfx.spawnShockwave(entity.group.position, 0xff3b5c, 2.2, 0.25);
+    this.vfx.spawnFloatingText(entity.group.position, 'FALLO', 0xff3b5c);
     this.entities.removeAt(entityIndex);
   }
 
@@ -750,7 +939,9 @@ export class VrGameEngine {
     this.applyDamage(2, nowMs);
     this.triggerHitFeedback(hand, xrMode, 0.9, 140, 80);
     synthAudio.playBombExplosion();
-    this.particles.burst(entity.group.position, 0xff1e42, 32, 5.4);
+    this.particles.burst(entity.group.position, 0xff1e42, 34, 5.6);
+    this.vfx.spawnShockwave(entity.group.position, 0xff1e42, 3.8, 0.28);
+    this.vfx.spawnFloatingText(entity.group.position, 'BOMBA!', 0xff1e42);
     this.entities.removeAt(entityIndex);
   }
 
@@ -759,14 +950,21 @@ export class VrGameEngine {
     nowMs: number,
     hand: DefenderHand,
     xrMode: boolean,
+    hitDir: THREE.Vector3,
   ): void {
     entity.reversing = true;
     this.registerHit(nowMs);
     this.empCount += 1;
     this.triggerHitFeedback(hand, xrMode, 1.0, 180, [30, 30, 60]);
     synthAudio.playEmpBlast();
-    this.particles.burst(entity.group.position, 0xffd700, 26, 4.6);
+    this.particles.burst(entity.group.position, 0xffd700, 28, 4.8, hitDir);
+    this.vfx.spawnShockwave(entity.group.position, 0xffd700, 3.6, 0.28);
+    this.vfx.spawnFloatingText(entity.group.position, 'EMP!', 0xfacc15);
     this.showBanner('¡EMP ACTIVADO!', '#facc15', 1.8);
+
+    if (!xrMode) {
+      this.triggerFlatScreenShake(0.032, 0.14);
+    }
 
     const lockedCells = pickRandomDistinctCells(EMP_LOCK_CELL_COUNT);
     const empPayload: EmpTriggeredPayload = {
@@ -800,6 +998,15 @@ export class VrGameEngine {
     } else {
       this.vibrateMobile(mobilePattern);
     }
+  }
+
+  private triggerFlatScreenShake(magnitude: number, durationSec: number): void {
+    if (this.isXrPresenting()) {
+      return;
+    }
+    this.shakeMagnitude = Math.max(this.shakeMagnitude, magnitude);
+    this.shakeDurationSec = durationSec;
+    this.shakeRemainingSec = durationSec;
   }
 
   private vibrateMobile(pattern: number | number[]): void {
@@ -839,6 +1046,8 @@ export class VrGameEngine {
         this.shield = Math.min(MAX_SHIELD, this.shield + 1);
         synthAudio.playHeal();
         this.showBanner('+1 ESCUDO RESTAURADO', '#4ade80', 1.7);
+        this.tmpImpactPos.set(0, this.baseHeadY - 0.15, -1.2);
+        this.vfx.spawnFloatingText(this.tmpImpactPos, '+1 ESCUDO', 0x4ade80);
       }
     }
 
@@ -851,6 +1060,10 @@ export class VrGameEngine {
     this.lastEmpComboMilestone = 0;
     this.lastHealComboMilestone = 0;
     synthAudio.playDamage();
+    this.tunnel.triggerDamageFlash();
+    this.hudDamageFlashRemainingSec = 0.28;
+    this.damageFlashToken += 1;
+    this.triggerFlatScreenShake(0.055, 0.22);
     this.showBanner(`-${amount} ESCUDO`, '#fb7185', 1.1);
     this.emitStateUpdate(nowMs, true);
   }
@@ -888,6 +1101,7 @@ export class VrGameEngine {
     this.status = 'ended';
     this.winner = winner;
     this.entities.clear();
+    synthAudio.setMusicState('stopped');
     synthAudio.playMatchEnd(winner === 'vr');
 
     const stats: MatchStats = {
@@ -953,23 +1167,35 @@ export class VrGameEngine {
     const accuracy = this.getAccuracyPercent();
     const activeHand = this.flatInput.getActiveHand();
 
-    const sig = [
-      this.status,
-      this.currentPhase,
-      timeRemainingSec,
-      calibrationCountdown,
-      this.shield,
-      this.combo,
-      accuracy,
-      this.bannerText,
-      this.bannerColor,
-      activeHand,
-    ].join('|');
-
-    if (sig === this.lastHudSignature) {
+    if (
+      this.hudSnapshotInit &&
+      this.status === this.prevSnapStatus &&
+      this.currentPhase === this.prevSnapPhase &&
+      timeRemainingSec === this.prevSnapTime &&
+      calibrationCountdown === this.prevSnapCal &&
+      this.shield === this.prevSnapShield &&
+      this.combo === this.prevSnapCombo &&
+      accuracy === this.prevSnapAcc &&
+      this.bannerText === this.prevSnapBannerText &&
+      this.bannerColor === this.prevSnapBannerColor &&
+      activeHand === this.prevSnapHand &&
+      this.damageFlashToken === this.prevSnapDamageToken
+    ) {
       return;
     }
-    this.lastHudSignature = sig;
+
+    this.hudSnapshotInit = true;
+    this.prevSnapStatus = this.status;
+    this.prevSnapPhase = this.currentPhase;
+    this.prevSnapTime = timeRemainingSec;
+    this.prevSnapCal = calibrationCountdown;
+    this.prevSnapShield = this.shield;
+    this.prevSnapCombo = this.combo;
+    this.prevSnapAcc = accuracy;
+    this.prevSnapBannerText = this.bannerText;
+    this.prevSnapBannerColor = this.bannerColor;
+    this.prevSnapHand = activeHand;
+    this.prevSnapDamageToken = this.damageFlashToken;
 
     this.callbacks.onHudSnapshot({
       status: this.status,
@@ -983,6 +1209,7 @@ export class VrGameEngine {
       bannerText: this.bannerText,
       bannerColor: this.bannerColor,
       activeHand,
+      damageFlashToken: this.damageFlashToken,
     });
   }
 

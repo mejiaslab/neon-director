@@ -7,6 +7,7 @@ import {
   MAX_ENERGY,
   MAX_SHIELD,
   PHASES,
+  TELEGRAPH_DURATION_SEC,
 } from '../game/constants';
 import {
   chooseFeintVariant,
@@ -30,6 +31,7 @@ import type {
   VrStateUpdatePayload,
   VrTelemetryPayload,
 } from '../network/protocol';
+import { AudioModeButton } from './AudioModeButton';
 import { MatchEndModal } from './MatchEndModal';
 
 interface DirectorMobileViewProps {
@@ -50,17 +52,48 @@ interface DirectorMobileViewProps {
   onExit: () => void;
 }
 
+const TELEGRAPH_MS = TELEGRAPH_DURATION_SEC * 1000;
+
 const SPHERE_MODES: ReadonlyArray<{
   type: SphereAttackType;
   label: string;
   cost: number;
   shortcut: string;
   accent: string;
+  activeGlow: string;
 }> = [
-  { type: 'normal', label: 'NORMAL', cost: ATTACK_COSTS.normal, shortcut: '1', accent: 'border-cyan-400/70 bg-cyan-500/15 text-cyan-200' },
-  { type: 'cross', label: 'CRUCE', cost: ATTACK_COSTS.cross, shortcut: '2', accent: 'border-fuchsia-400/70 bg-fuchsia-500/15 text-fuchsia-200' },
-  { type: 'bomb', label: 'BOMBA', cost: ATTACK_COSTS.bomb, shortcut: '3', accent: 'border-rose-500/75 bg-rose-500/15 text-rose-200' },
-  { type: 'feint', label: 'FINTA', cost: ATTACK_COSTS.feint, shortcut: '4', accent: 'border-violet-400/75 bg-violet-500/15 text-violet-200' },
+  {
+    type: 'normal',
+    label: 'NORMAL',
+    cost: ATTACK_COSTS.normal,
+    shortcut: '1',
+    accent: 'border-cyan-400/70 bg-cyan-500/15 text-cyan-200',
+    activeGlow: 'shadow-[0_0_18px_rgba(34,211,238,0.45)]',
+  },
+  {
+    type: 'cross',
+    label: 'CRUCE',
+    cost: ATTACK_COSTS.cross,
+    shortcut: '2',
+    accent: 'border-fuchsia-400/70 bg-fuchsia-500/15 text-fuchsia-200',
+    activeGlow: 'shadow-[0_0_18px_rgba(232,121,249,0.45)]',
+  },
+  {
+    type: 'bomb',
+    label: 'BOMBA',
+    cost: ATTACK_COSTS.bomb,
+    shortcut: '3',
+    accent: 'border-rose-500/75 bg-rose-500/15 text-rose-200',
+    activeGlow: 'shadow-[0_0_18px_rgba(244,63,94,0.48)]',
+  },
+  {
+    type: 'feint',
+    label: 'FINTA',
+    cost: ATTACK_COSTS.feint,
+    shortcut: '4',
+    accent: 'border-violet-400/75 bg-violet-500/15 text-violet-200',
+    activeGlow: 'shadow-[0_0_18px_rgba(167,139,250,0.45)]',
+  },
 ];
 
 const CELL_KEY_LABELS: readonly (readonly [string, string, string])[] = [
@@ -112,10 +145,13 @@ export function DirectorMobileView({
   const [nowMs, setNowMs] = useState(() => performance.now());
 
   const [cellCooldowns, setCellCooldowns] = useState<Record<string, number>>({});
+  const [cellFiredAt, setCellFiredAt] = useState<Record<string, number>>({});
   const [bombCooldownUntil, setBombCooldownUntil] = useState(0);
   const [feintCooldownUntil, setFeintCooldownUntil] = useState(0);
   const [wallCooldownUntil, setWallCooldownUntil] = useState(0);
+  const [wallFiredAt, setWallFiredAt] = useState(0);
   const [lockedCells, setLockedCells] = useState<CellLockState[]>([]);
+  const [empGlitchActive, setEmpGlitchActive] = useState(false);
   const [showKeyHints, setShowKeyHints] = useState<boolean>(() => detectDesktopKeyboard());
 
   const centerAltRef = useRef(false);
@@ -133,18 +169,39 @@ export function DirectorMobileView({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  // Reset match local timers when returning to waiting or starting calibration
+  // Sync procedural synthwave music to Director match state and phase
+  useEffect(() => {
+    synthAudio.setMusicPhase(vrState.phase as PhaseNumber);
+    if (status === 'playing') {
+      synthAudio.setMusicState('playing');
+    } else if (status === 'ended') {
+      synthAudio.setMusicState('stopped');
+    } else {
+      synthAudio.setMusicState('ambient');
+    }
+  }, [status, vrState.phase]);
+
+  useEffect(() => {
+    return () => {
+      synthAudio.setMusicState('stopped');
+    };
+  }, []);
+
+  // Reset match local timers when returning to waiting
   useEffect(() => {
     if (status === 'waiting') {
       setEnergy(INITIAL_ENERGY);
       setSelectedAmmo('normal');
       setPinnedAmmo(null);
       setCellCooldowns({});
+      setCellFiredAt({});
       setBombCooldownUntil(0);
       setFeintCooldownUntil(0);
       setWallCooldownUntil(0);
+      setWallFiredAt(0);
       setLockedCells([]);
       setCalibrationLeft(0);
+      setEmpGlitchActive(false);
     }
   }, [status]);
 
@@ -190,7 +247,7 @@ export function DirectorMobileView({
     return () => cancelAnimationFrame(rafId);
   }, [status, vrState.phase]);
 
-  // Handle incoming EMP counterattack
+  // Handle incoming EMP counterattack with brief RGB chromatic glitch
   useEffect(() => {
     if (!empEvent || empEvent.timestamp === lastEmpTimestampRef.current) {
       return;
@@ -212,6 +269,10 @@ export function DirectorMobileView({
         tapsRemaining: 3,
       })),
     );
+
+    setEmpGlitchActive(true);
+    const glitchTimer = window.setTimeout(() => setEmpGlitchActive(false), 560);
+    return () => window.clearTimeout(glitchTimer);
   }, [empEvent]);
 
   const handleAmmoSelect = (type: SphereAttackType) => {
@@ -220,7 +281,6 @@ export function DirectorMobileView({
     const prevTap = lastAmmoTapRef.current;
 
     if (type !== 'normal' && prevTap && prevTap.type === type && ts - prevTap.at < 350) {
-      // Double tap pins or unpins modifier
       setPinnedAmmo((current) => (current === type ? null : type));
       setSelectedAmmo(type);
       lastAmmoTapRef.current = null;
@@ -273,6 +333,7 @@ export function DirectorMobileView({
 
     setEnergy((prev) => Math.max(0, prev - cost));
     setCellCooldowns((prev) => ({ ...prev, [key]: ts + COOLDOWNS_MS.cell }));
+    setCellFiredAt((prev) => ({ ...prev, [key]: ts }));
 
     if (activeType === 'bomb') {
       setBombCooldownUntil(ts + COOLDOWNS_MS.bomb);
@@ -312,6 +373,7 @@ export function DirectorMobileView({
 
     setEnergy((prev) => Math.max(0, prev - cost));
     setWallCooldownUntil(ts + COOLDOWNS_MS.wallGlobal);
+    setWallFiredAt(ts);
 
     onSpawnAttack({
       id: createAttackId(),
@@ -391,6 +453,10 @@ export function DirectorMobileView({
     0,
     Math.min(1, (wallCooldownUntil - nowMs) / COOLDOWNS_MS.wallGlobal),
   );
+  const wallChargingRatio =
+    wallFiredAt > 0 && nowMs - wallFiredAt < TELEGRAPH_MS
+      ? Math.max(0, 1 - (nowMs - wallFiredAt) / TELEGRAPH_MS)
+      : 0;
   const bombCdRatio = Math.max(0, Math.min(1, (bombCooldownUntil - nowMs) / COOLDOWNS_MS.bomb));
   const feintCdRatio = Math.max(
     0,
@@ -404,17 +470,25 @@ export function DirectorMobileView({
   const headTopPct = 50 - telemetry.y * 38;
 
   return (
-    <div className="flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_top,#1a0f3e_0%,#05030e_70%)]">
+    <div
+      onPointerDown={() => synthAudio.unlock()}
+      className="flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_top,#1a0f3e_0%,#05030e_70%)]"
+    >
       <div
         className={`relative flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-[#05030e] px-2.5 py-2.5 text-slate-100 select-none touch-manipulation md:max-w-[460px] ${
+          empGlitchActive ? 'console-rgb-glitch' : ''
+        } ${
           highCombo
             ? 'neon-gold-aura border-2 border-amber-400/80'
-            : 'border border-slate-900 md:border-cyan-400/35 md:shadow-[0_0_50px_rgba(34,211,238,0.16)]'
+            : 'border border-cyan-500/25 md:border-cyan-400/40 md:shadow-[0_0_50px_rgba(34,211,238,0.18)]'
         }`}
       >
+        {/* Ultra-subtle non-interactive tactical HUD scanlines */}
+        <div aria-hidden="true" className="hud-scanlines pointer-events-none absolute inset-0 z-40" />
+
         {/* 1. TOP HUD */}
-        <header className="shrink-0 space-y-1.5 rounded-xl border border-slate-800/90 bg-slate-950/90 px-3 py-2">
-          <div className="flex items-center justify-between gap-2">
+        <header className="hud-bevel-sm shrink-0 space-y-1.5 border border-cyan-400/30 bg-slate-950/90 px-3 py-2 shadow-[0_0_18px_rgba(34,211,238,0.1)]">
+          <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-2">
               <span className="font-mono text-xl font-black text-white">
                 {formatClock(vrState.timeRemainingSec)}
@@ -422,29 +496,30 @@ export function DirectorMobileView({
               <span
                 className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold uppercase ${
                   vrState.phase === 3
-                    ? 'bg-rose-500/25 text-rose-300'
+                    ? 'bg-rose-500/25 text-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.3)]'
                     : vrState.phase === 2
-                      ? 'bg-fuchsia-500/25 text-fuchsia-300'
-                      : 'bg-cyan-500/25 text-cyan-300'
+                      ? 'bg-fuchsia-500/25 text-fuchsia-300 shadow-[0_0_10px_rgba(232,121,249,0.3)]'
+                      : 'bg-cyan-500/25 text-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.3)]'
                 }`}
               >
                 FASE {vrState.phase}
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {highCombo && (
-                <span className="rounded-md bg-amber-400/25 px-2 py-0.5 text-[10px] font-black uppercase text-amber-300">
-                  Combo x{vrState.combo}
+                <span className="rounded-md bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-black uppercase text-amber-300">
+                  x{vrState.combo}
                 </span>
               )}
-              <span className="font-mono text-xs font-bold text-slate-400">
+              <span className="font-mono text-[11px] font-bold text-slate-400">
                 {roomCode}
               </span>
+              <AudioModeButton compact className="px-2 py-0.5 text-[10px]" />
               <button
                 type="button"
                 onClick={onExit}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-slate-300 cursor-pointer"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-slate-800 cursor-pointer"
               >
                 Salir
               </button>
@@ -486,7 +561,11 @@ export function DirectorMobileView({
             type="button"
             onPointerDown={() => handleWallPress('wall_ceiling')}
             disabled={status !== 'playing' || wallCdRatio > 0 || energy < ATTACK_COSTS.wall_ceiling}
-            className="relative h-11 shrink-0 overflow-hidden rounded-xl border border-amber-400/60 bg-amber-500/15 font-extrabold tracking-wide text-amber-200 transition active:scale-[0.98] disabled:opacity-45 cursor-pointer"
+            className={`hud-bevel-sm relative h-11 shrink-0 overflow-hidden border font-extrabold tracking-wide text-amber-200 transition active:scale-[0.98] disabled:opacity-45 cursor-pointer ${
+              wallChargingRatio > 0
+                ? 'border-amber-200 bg-amber-500/35 shadow-[0_0_20px_rgba(251,191,36,0.55)]'
+                : 'border-amber-400/60 bg-amber-500/15'
+            }`}
           >
             {wallCdRatio > 0 && (
               <div
@@ -495,7 +574,9 @@ export function DirectorMobileView({
               />
             )}
             <span className="relative z-10 text-xs uppercase">
-              Muro Techo ({ATTACK_COSTS.wall_ceiling} E)
+              {wallChargingRatio > 0
+                ? 'CARGA MURO (0.4s)...'
+                : `Muro Techo (${ATTACK_COSTS.wall_ceiling} E)`}
             </span>
             {showKeyHints && (
               <span className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 rounded border border-amber-400/40 bg-slate-950/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200">
@@ -511,7 +592,11 @@ export function DirectorMobileView({
               type="button"
               onPointerDown={() => handleWallPress('wall_left')}
               disabled={status !== 'playing' || wallCdRatio > 0 || energy < ATTACK_COSTS.wall_left}
-              className="relative flex w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-amber-400/60 bg-amber-500/15 font-extrabold text-amber-200 transition active:scale-[0.97] disabled:opacity-45 cursor-pointer"
+              className={`hud-bevel-sm relative flex w-11 shrink-0 items-center justify-center overflow-hidden border font-extrabold text-amber-200 transition active:scale-[0.97] disabled:opacity-45 cursor-pointer ${
+                wallChargingRatio > 0
+                  ? 'border-amber-200 bg-amber-500/35 shadow-[0_0_18px_rgba(251,191,36,0.5)]'
+                  : 'border-amber-400/60 bg-amber-500/15'
+              }`}
             >
               {wallCdRatio > 0 && (
                 <div
@@ -530,7 +615,7 @@ export function DirectorMobileView({
             </button>
 
             {/* 3x3 Touch Grid with live Defender head silhouette */}
-            <div className="relative grid flex-1 grid-cols-3 grid-rows-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-950/75 p-1.5">
+            <div className="hud-bevel relative grid flex-1 grid-cols-3 grid-rows-3 gap-1.5 border border-cyan-500/25 bg-slate-950/80 p-1.5 shadow-[inset_0_0_24px_rgba(15,23,42,0.85)]">
               {/* Live Defender Head Silhouette (5 Hz telemetry) */}
               {status === 'playing' && (
                 <div
@@ -540,8 +625,8 @@ export function DirectorMobileView({
                     top: `${headTopPct}%`,
                   }}
                 >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-cyan-300/75 bg-cyan-400/20 shadow-[0_0_16px_rgba(34,211,238,0.5)]">
-                    <div className="h-3.5 w-6 rounded-sm border border-cyan-200/80 bg-cyan-300/40" />
+                  <div className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-cyan-300/80 bg-cyan-400/20 shadow-[0_0_18px_rgba(34,211,238,0.55)]">
+                    <div className="h-3.5 w-6 rounded-sm border border-cyan-200/85 bg-cyan-300/40" />
                   </div>
                 </div>
               )}
@@ -551,6 +636,15 @@ export function DirectorMobileView({
                   const key = `${col}_${row}`;
                   const cdUntil = cellCooldowns[key] ?? 0;
                   const cdRatio = Math.max(0, Math.min(1, (cdUntil - nowMs) / COOLDOWNS_MS.cell));
+
+                  const firedAt = cellFiredAt[key] ?? 0;
+                  const elapsedSinceFire = nowMs - firedAt;
+                  const isTelegraphCharging = firedAt > 0 && elapsedSinceFire < TELEGRAPH_MS;
+                  const chargeProgress = isTelegraphCharging
+                    ? Math.min(1, elapsedSinceFire / TELEGRAPH_MS)
+                    : 0;
+                  const radarPingActive = firedAt > 0 && elapsedSinceFire < 380;
+
                   const empLock = lockedCells.find(
                     (cell) => cell.col === col && cell.row === row && cell.expiresAt > nowMs,
                   );
@@ -560,10 +654,10 @@ export function DirectorMobileView({
 
                   const colHint =
                     col === 0
-                      ? 'border-cyan-500/45 bg-cyan-950/35'
+                      ? 'border-cyan-500/45 bg-cyan-950/35 hover:border-cyan-400/75'
                       : col === 2
-                        ? 'border-fuchsia-500/45 bg-fuchsia-950/35'
-                        : 'border-indigo-400/45 bg-slate-900/65';
+                        ? 'border-fuchsia-500/45 bg-fuchsia-950/35 hover:border-fuchsia-400/75'
+                        : 'border-indigo-400/45 bg-slate-900/65 hover:border-indigo-300/75';
 
                   const dashOffset = 100 * (1 - cdRatio);
 
@@ -575,28 +669,40 @@ export function DirectorMobileView({
                         e.preventDefault();
                         handleCellPress(col, row);
                       }}
-                      className={`relative flex items-center justify-center overflow-hidden rounded-xl border transition active:scale-95 cursor-pointer ${
+                      className={`hud-bevel-sm relative flex items-center justify-center overflow-hidden border transition active:scale-95 cursor-pointer ${
                         empLock
-                          ? 'emp-glitch-cell border-yellow-400 shadow-[inset_0_0_18px_rgba(250,204,21,0.45)]'
-                          : colHint
+                          ? 'emp-glitch-cell border-yellow-400 shadow-[inset_0_0_20px_rgba(250,204,21,0.5)]'
+                          : isTelegraphCharging
+                            ? 'border-amber-300 bg-amber-500/20 shadow-[0_0_18px_rgba(251,191,36,0.45)]'
+                            : colHint
                       } ${!empLock && !canAfford ? 'opacity-55' : ''}`}
                     >
                       {showKeyHints && !empLock && (
-                        <span className="pointer-events-none absolute left-1.5 top-1 rounded bg-slate-950/75 px-1 font-mono text-[10px] font-bold text-slate-400">
+                        <span className="pointer-events-none absolute left-1.5 top-1 rounded bg-slate-950/80 px-1 font-mono text-[10px] font-bold text-slate-400">
                           {CELL_KEY_LABELS[row][col]}
                         </span>
                       )}
+
                       {empLock ? (
-                        <div className="relative z-10 flex flex-col items-center text-yellow-300">
-                          <span className="text-[10px] font-black uppercase tracking-widest">
+                        <div className="relative z-10 flex flex-col items-center rounded-lg border border-yellow-400/80 bg-slate-950/90 px-2.5 py-1 text-yellow-300 shadow-[0_0_12px_rgba(0,0,0,0.9)]">
+                          <span className="text-[10px] font-black uppercase tracking-widest leading-tight">
                             EMP
                           </span>
-                          <span className="font-mono text-2xl font-black leading-none">
+                          <span className="font-mono text-2xl font-black leading-none text-white">
                             {empLock.tapsRemaining}
                           </span>
                         </div>
                       ) : (
                         <>
+                          {/* Expanding radar crosshair ping wave on fire */}
+                          {radarPingActive && (
+                            <span
+                              key={firedAt}
+                              aria-hidden="true"
+                              className="radar-ping-wave pointer-events-none absolute h-12 w-12 rounded-full border-2 border-cyan-300"
+                            />
+                          )}
+
                           {/* SVG 0.6s cell recharge ring */}
                           {cdRatio > 0 && (
                             <svg
@@ -608,16 +714,40 @@ export function DirectorMobileView({
                                 cy="18"
                                 r="15.915"
                                 fill="none"
-                                stroke="rgba(34,211,238,0.85)"
+                                stroke={isTelegraphCharging ? 'rgba(251,191,36,0.92)' : 'rgba(34,211,238,0.85)'}
                                 strokeWidth="3"
                                 strokeDasharray="100 100"
                                 strokeDashoffset={dashOffset}
                               />
                             </svg>
                           )}
-                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300/80">
-                            {col === 0 ? 'IZQ' : col === 2 ? 'DER' : 'CTR'}
-                          </span>
+
+                          {/* 0.40s telegraph launch charge bar */}
+                          {isTelegraphCharging && (
+                            <div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-slate-900/90">
+                              <div
+                                className="h-full bg-gradient-to-r from-amber-300 to-yellow-200"
+                                style={{ width: `${chargeProgress * 100}%` }}
+                              />
+                            </div>
+                          )}
+
+                          <div className="relative z-10 flex flex-col items-center">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-200/90">
+                              {isTelegraphCharging
+                                ? 'CARGA'
+                                : col === 0
+                                  ? 'IZQ'
+                                  : col === 2
+                                    ? 'DER'
+                                    : 'CTR'}
+                            </span>
+                            {isTelegraphCharging && (
+                              <span className="font-mono text-[9px] font-bold text-amber-300 leading-none">
+                                0.4s
+                              </span>
+                            )}
+                          </div>
                         </>
                       )}
                     </button>
@@ -631,7 +761,11 @@ export function DirectorMobileView({
               type="button"
               onPointerDown={() => handleWallPress('wall_right')}
               disabled={status !== 'playing' || wallCdRatio > 0 || energy < ATTACK_COSTS.wall_right}
-              className="relative flex w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-amber-400/60 bg-amber-500/15 font-extrabold text-amber-200 transition active:scale-[0.97] disabled:opacity-45 cursor-pointer"
+              className={`hud-bevel-sm relative flex w-11 shrink-0 items-center justify-center overflow-hidden border font-extrabold text-amber-200 transition active:scale-[0.97] disabled:opacity-45 cursor-pointer ${
+                wallChargingRatio > 0
+                  ? 'border-amber-200 bg-amber-500/35 shadow-[0_0_18px_rgba(251,191,36,0.5)]'
+                  : 'border-amber-400/60 bg-amber-500/15'
+              }`}
             >
               {wallCdRatio > 0 && (
                 <div
@@ -652,7 +786,7 @@ export function DirectorMobileView({
         </main>
 
         {/* 3. ENERGY BAR (10 discrete segments + continuous fractional fill) */}
-        <section className="shrink-0 space-y-1 rounded-xl border border-slate-800 bg-slate-950/90 px-3 py-2">
+        <section className="hud-bevel-sm shrink-0 space-y-1 border border-cyan-500/25 bg-slate-950/90 px-3 py-2">
           <div className="flex items-center justify-between text-xs font-bold">
             <span className="text-cyan-300">
               ENERGÍA: <span className="font-mono text-sm">{energy.toFixed(1)}</span> / {MAX_ENERGY} E
@@ -699,11 +833,11 @@ export function DirectorMobileView({
                   e.preventDefault();
                   handleAmmoSelect(ammo.type);
                 }}
-                className={`relative flex h-14 flex-col items-center justify-center overflow-hidden rounded-xl border px-1 transition active:scale-95 cursor-pointer ${
+                className={`hud-bevel-sm relative flex h-14 flex-col items-center justify-center overflow-hidden border px-1 transition active:scale-95 cursor-pointer ${
                   ammo.accent
                 } ${
                   isSelected
-                    ? 'ring-2 ring-white shadow-[0_0_16px_rgba(255,255,255,0.3)]'
+                    ? `ring-2 ring-white ${ammo.activeGlow}`
                     : 'opacity-75'
                 }`}
               >
@@ -737,7 +871,7 @@ export function DirectorMobileView({
         {/* Waiting / Calibration Overlay */}
         {(status === 'waiting' || status === 'calibrating') && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/85 p-5 backdrop-blur-sm">
-            <div className="w-full max-w-sm space-y-4 rounded-2xl border border-fuchsia-400/40 bg-slate-900/95 p-6 text-center shadow-[0_0_40px_rgba(232,121,249,0.2)]">
+            <div className="hud-bevel w-full max-w-sm space-y-4 border border-fuchsia-400/45 bg-slate-900/95 p-6 text-center shadow-[0_0_40px_rgba(232,121,249,0.22)]">
               <div className="text-xs font-bold uppercase tracking-widest text-slate-400">
                 Sala {roomCode} · Director
               </div>
@@ -763,7 +897,7 @@ export function DirectorMobileView({
                       synthAudio.unlock();
                       onToggleReady();
                     }}
-                    className={`w-full rounded-xl py-3.5 text-sm font-extrabold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    className={`hud-bevel-sm w-full py-3.5 text-sm font-extrabold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                       localReady
                         ? 'bg-emerald-500 text-slate-950'
                         : 'bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white shadow-lg shadow-fuchsia-500/25'

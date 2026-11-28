@@ -1,19 +1,20 @@
 import * as THREE from 'three';
 import { synthAudio } from '../../audio/synthAudio';
 import type { XRInputSourceLike } from '../../types/webxr';
+import { EnergyGloveVisual, GloveTrailPool } from '../gloveVisual';
 import { type DefenderHand, type HandColor, type VrHandPose } from './defenderInput';
 
 interface VrHandTracker {
-  mesh: THREE.Group;
-  coreGeo: THREE.SphereGeometry;
-  coreMat: THREE.MeshBasicMaterial;
-  haloGeo: THREE.RingGeometry;
-  haloMat: THREE.MeshBasicMaterial;
+  glove: EnergyGloveVisual;
   color: HandColor;
+  colorHex: number;
   prevPos: THREE.Vector3;
   worldPos: THREE.Vector3;
+  velocityDir: THREE.Vector3;
   speedMps: number;
+  trailCooldown: number;
   inputSource: XRInputSourceLike | null;
+  poseOut: VrHandPose;
 }
 
 /**
@@ -27,6 +28,9 @@ export class WebXRInputAdapter {
 
   private readonly leftGlove: VrHandTracker;
   private readonly rightGlove: VrHandTracker;
+  private readonly trailPool = new GloveTrailPool();
+  private readonly tmpDelta = new THREE.Vector3();
+
   private readonly controller0: THREE.XRTargetRaySpace;
   private readonly controller1: THREE.XRTargetRaySpace;
   private readonly grip0: THREE.XRGripSpace;
@@ -47,17 +51,18 @@ export class WebXRInputAdapter {
   constructor(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
+    haloTexture: THREE.Texture,
     onTriggerReady: () => void,
   ) {
     this.renderer = renderer;
     this.scene = scene;
     this.onTriggerReady = onTriggerReady;
 
-    this.leftGlove = this.createGloveTracker('cyan', 0x00f0ff);
-    this.rightGlove = this.createGloveTracker('magenta', 0xff2bd6);
-    this.leftGlove.mesh.visible = false;
-    this.rightGlove.mesh.visible = false;
-    this.scene.add(this.leftGlove.mesh, this.rightGlove.mesh);
+    this.leftGlove = this.createGloveTracker('left', 'cyan', 0x00f0ff, haloTexture);
+    this.rightGlove = this.createGloveTracker('right', 'magenta', 0xff2bd6, haloTexture);
+    this.leftGlove.glove.group.visible = false;
+    this.rightGlove.glove.group.visible = false;
+    this.scene.add(this.leftGlove.glove.group, this.rightGlove.glove.group, this.trailPool.mesh);
 
     this.controller0 = this.renderer.xr.getController(0);
     this.controller1 = this.renderer.xr.getController(1);
@@ -69,11 +74,14 @@ export class WebXRInputAdapter {
   }
 
   public setVisible(visible: boolean): void {
-    this.leftGlove.mesh.visible = visible;
-    this.rightGlove.mesh.visible = visible;
+    this.leftGlove.glove.group.visible = visible;
+    this.rightGlove.glove.group.visible = visible;
+    this.trailPool.mesh.visible = visible;
   }
 
   public update(dt: number): void {
+    this.trailPool.update(dt);
+
     if (!this.renderer.xr.isPresenting) {
       return;
     }
@@ -82,8 +90,26 @@ export class WebXRInputAdapter {
       const tracker = handedness === 'left' ? this.leftGlove : this.rightGlove;
       tracker.prevPos.copy(tracker.worldPos);
       grip.getWorldPosition(tracker.worldPos);
-      tracker.mesh.position.copy(tracker.worldPos);
-      tracker.speedMps = tracker.prevPos.distanceTo(tracker.worldPos) / dt;
+      grip.getWorldQuaternion(tracker.glove.group.quaternion);
+      tracker.glove.group.position.copy(tracker.worldPos);
+
+      this.tmpDelta.subVectors(tracker.worldPos, tracker.prevPos);
+      const dist = this.tmpDelta.length();
+      tracker.speedMps = dist / dt;
+      if (dist > 0.0005) {
+        tracker.velocityDir.copy(this.tmpDelta).divideScalar(dist);
+      } else {
+        tracker.velocityDir.set(0, 0, -1);
+      }
+
+      const speedRatio = Math.min(1, tracker.speedMps / 4.0);
+      tracker.glove.update(dt, speedRatio, 0.55 + speedRatio * 0.4);
+
+      tracker.trailCooldown -= dt;
+      if (tracker.speedMps > 1.8 && tracker.trailCooldown <= 0) {
+        tracker.trailCooldown = 0.025;
+        this.trailPool.emit(tracker.worldPos, tracker.colorHex);
+      }
     }
   }
 
@@ -95,12 +121,8 @@ export class WebXRInputAdapter {
 
   public getHand(hand: DefenderHand): VrHandPose {
     const tracker = hand === 'left' ? this.leftGlove : this.rightGlove;
-    return {
-      hand,
-      color: tracker.color,
-      worldPos: tracker.worldPos,
-      speedMps: tracker.speedMps,
-    };
+    tracker.poseOut.speedMps = tracker.speedMps;
+    return tracker.poseOut;
   }
 
   public pulseHaptic(hand: DefenderHand, intensity: number, durationMs: number): void {
@@ -122,46 +144,48 @@ export class WebXRInputAdapter {
     this.gripListeners.length = 0;
 
     this.scene.remove(
-      this.leftGlove.mesh,
-      this.rightGlove.mesh,
+      this.leftGlove.glove.group,
+      this.rightGlove.glove.group,
+      this.trailPool.mesh,
       this.controller0,
       this.controller1,
       this.grip0,
       this.grip1,
     );
 
-    for (const tracker of [this.leftGlove, this.rightGlove]) {
-      tracker.coreGeo.dispose();
-      tracker.coreMat.dispose();
-      tracker.haloGeo.dispose();
-      tracker.haloMat.dispose();
-    }
+    this.leftGlove.glove.dispose();
+    this.rightGlove.glove.dispose();
+    this.trailPool.dispose();
   }
 
-  private createGloveTracker(color: HandColor, hex: number): VrHandTracker {
-    const group = new THREE.Group();
-    const coreGeo = new THREE.SphereGeometry(0.085, 16, 12);
-    const coreMat = new THREE.MeshBasicMaterial({ color: hex });
-    const haloGeo = new THREE.RingGeometry(0.11, 0.135, 20);
-    const haloMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.7,
-      side: THREE.DoubleSide,
-    });
-    group.add(new THREE.Mesh(coreGeo, coreMat), new THREE.Mesh(haloGeo, haloMat));
+  private createGloveTracker(
+    hand: DefenderHand,
+    color: HandColor,
+    hex: number,
+    haloTexture: THREE.Texture,
+  ): VrHandTracker {
+    const glove = new EnergyGloveVisual(hex, haloTexture, 1.0);
+    const prevPos = new THREE.Vector3();
+    const worldPos = new THREE.Vector3();
+    const velocityDir = new THREE.Vector3(0, 0, -1);
 
     return {
-      mesh: group,
-      coreGeo,
-      coreMat,
-      haloGeo,
-      haloMat,
+      glove,
       color,
-      prevPos: new THREE.Vector3(),
-      worldPos: new THREE.Vector3(),
+      colorHex: hex,
+      prevPos,
+      worldPos,
+      velocityDir,
       speedMps: 0,
+      trailCooldown: 0,
       inputSource: null,
+      poseOut: {
+        hand,
+        color,
+        worldPos,
+        velocityDir,
+        speedMps: 0,
+      },
     };
   }
 

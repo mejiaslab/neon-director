@@ -29,23 +29,63 @@
 @keyframes empStatic {
   0% {
     background-position: 0% 0%;
-    filter: hue-rotate(0deg) contrast(1.2);
   }
   25% {
-    background-position: 100% 30%;
-    filter: hue-rotate(15deg) contrast(1.5);
+    background-position: 100% 35%;
   }
   50% {
-    background-position: 40% 80%;
-    filter: hue-rotate(-10deg) contrast(1.3);
+    background-position: 35% 85%;
   }
   75% {
-    background-position: 80% 10%;
-    filter: hue-rotate(10deg) contrast(1.6);
+    background-position: 85% 15%;
   }
   100% {
     background-position: 0% 0%;
-    filter: hue-rotate(0deg) contrast(1.2);
+  }
+}
+
+@keyframes radarPing {
+  0% {
+    transform: scale(0.25);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes rgbGlitch {
+  0% {
+    transform: translate(0, 0);
+    text-shadow: -3px 0 #00f0ff, 3px 0 #ff2bd6;
+    box-shadow: -4px 0 18px rgba(0, 240, 255, 0.65), 4px 0 18px rgba(255, 43, 214, 0.65);
+  }
+  20% {
+    transform: translate(-3px, 1px);
+    text-shadow: 4px 0 #ff1e42, -4px 0 #00f0ff;
+    box-shadow: 5px 0 22px rgba(255, 30, 66, 0.7), -5px 0 22px rgba(0, 240, 255, 0.7);
+  }
+  40% {
+    transform: translate(3px, -1px);
+    text-shadow: -4px 0 #00f0ff, 4px 0 #ff1e42;
+  }
+  65% {
+    transform: translate(-2px, 0);
+    text-shadow: 2px 0 #ff2bd6, -2px 0 #00f0ff;
+  }
+  100% {
+    transform: translate(0, 0);
+    text-shadow: none;
+  }
+}
+
+@keyframes damageEdgeFlash {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
   }
 }
 
@@ -53,14 +93,66 @@
   animation: neonPulse 1.1s ease-in-out infinite;
 }
 
-.emp-glitch-cell {
+.hud-bevel {
+  clip-path: polygon(
+    10px 0,
+    100% 0,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    0 100%,
+    0 10px
+  );
+}
+
+.hud-bevel-sm {
+  clip-path: polygon(
+    7px 0,
+    100% 0,
+    100% calc(100% - 7px),
+    calc(100% - 7px) 100%,
+    0 100%,
+    0 7px
+  );
+}
+
+.hud-scanlines {
   background-image: repeating-linear-gradient(
     0deg,
-    rgba(250, 204, 21, 0.16) 0px,
-    rgba(250, 204, 21, 0.16) 2px,
-    rgba(15, 23, 42, 0.92) 2px,
-    rgba(15, 23, 42, 0.92) 5px
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 1px,
+    transparent 1px,
+    transparent 3px
   );
-  background-size: 100% 16px;
-  animation: empStatic 0.28s steps(2, end) infinite;
+}
+
+.radar-ping-wave {
+  animation: radarPing 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.console-rgb-glitch {
+  animation: rgbGlitch 0.55s steps(2, end);
+}
+
+.damage-edge-flash {
+  animation: damageEdgeFlash 0.32s ease-out forwards;
+}
+
+.emp-glitch-cell {
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(250, 204, 21, 0.24) 0px,
+      rgba(250, 204, 21, 0.24) 2px,
+      rgba(15, 23, 42, 0.92) 2px,
+      rgba(15, 23, 42, 0.92) 5px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(244, 63, 94, 0.14) 0px,
+      rgba(34, 211, 238, 0.14) 4px,
+      transparent 4px,
+      transparent 10px
+    );
+  background-size: 100% 16px, 24px 100%;
+  animation: empStatic 0.26s steps(2, end) infinite;
 }
