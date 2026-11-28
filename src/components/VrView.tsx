@@ -33,6 +33,7 @@ interface VrViewProps {
   localRematchMode: RematchMode | null;
   remoteRematchMode: RematchMode | null;
   onToggleReady: () => void;
+  onMatchPlaying?: () => void;
   onTelemetry: (payload: VrTelemetryPayload) => void;
   onStateUpdate: (payload: VrStateUpdatePayload) => void;
   onEmpTriggered: (payload: EmpTriggeredPayload) => void;
@@ -74,6 +75,7 @@ export function VrView({
   localRematchMode,
   remoteRematchMode,
   onToggleReady,
+  onMatchPlaying,
   onTelemetry,
   onStateUpdate,
   onEmpTriggered,
@@ -109,6 +111,7 @@ export function VrView({
     onEmpTriggered,
     onLocalMatchEnd,
     onToggleReady,
+    onMatchPlaying,
   });
   callbacksRef.current = {
     onTelemetry,
@@ -116,6 +119,7 @@ export function VrView({
     onEmpTriggered,
     onLocalMatchEnd,
     onToggleReady,
+    onMatchPlaying,
   };
 
   useEffect(() => {
@@ -139,6 +143,7 @@ export function VrView({
       onEmpTriggered: (payload) => callbacksRef.current.onEmpTriggered(payload),
       onMatchEnd: (payload) => callbacksRef.current.onLocalMatchEnd(payload),
       onVrTriggerReady: () => callbacksRef.current.onToggleReady(),
+      onCalibrationComplete: () => callbacksRef.current.onMatchPlaying?.(),
       onXrSessionChange: (active) => setXrActive(active),
       onHudSnapshot: (snapshot) => setHudSnapshot(snapshot),
     });
@@ -393,7 +398,7 @@ export function VrView({
         <div ref={containerRef} className="h-full w-full touch-none" />
 
         {/* Live event banner during flat-screen gameplay */}
-        {!xrActive && hudSnapshot.status === 'playing' && hudSnapshot.bannerText && (
+        {!xrActive && (status === 'playing' || hudSnapshot.status === 'playing') && hudSnapshot.bannerText && (
           <div className="pointer-events-none absolute inset-x-0 top-20 flex justify-center px-4">
             <div
               className="rounded-full border border-slate-700/80 bg-slate-950/80 px-4 py-1 text-xs sm:text-sm font-black tracking-wider uppercase backdrop-blur"
@@ -405,7 +410,7 @@ export function VrView({
         )}
 
         {/* Waiting / Entry Mode Overlay (only outside WebXR) */}
-        {!xrActive && hudSnapshot.status === 'waiting' && (
+        {!xrActive && status === 'waiting' && hudSnapshot.status === 'waiting' && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4 pt-16">
             <div className="pointer-events-auto w-full max-w-sm space-y-4 rounded-2xl border border-cyan-400/35 bg-slate-950/85 p-5 text-center shadow-[0_0_40px_rgba(34,211,238,0.18)] backdrop-blur-md">
               {mode === 'multiplayer' ? (
@@ -489,7 +494,10 @@ export function VrView({
         )}
 
         {/* Calibration 3-2-1 countdown overlay */}
-        {!xrActive && hudSnapshot.status === 'calibrating' && (
+        {!xrActive &&
+          status === 'calibrating' &&
+          hudSnapshot.status === 'calibrating' &&
+          hudSnapshot.calibrationCountdown > 0 && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
             <div className="rounded-2xl border border-amber-400/45 bg-slate-950/80 px-8 py-6 text-center backdrop-blur-md">
               <div className="text-xs font-bold uppercase tracking-widest text-amber-300">

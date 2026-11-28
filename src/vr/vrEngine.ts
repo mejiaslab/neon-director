@@ -83,6 +83,7 @@ export interface VrEngineCallbacks {
   onEmpTriggered?: (payload: EmpTriggeredPayload) => void;
   onMatchEnd?: (payload: MatchEndPayload) => void;
   onVrTriggerReady?: () => void;
+  onCalibrationComplete?: () => void;
   onXrSessionChange?: (active: boolean) => void;
   onHudSnapshot?: (snapshot: DefenderHudSnapshot) => void;
 }
@@ -484,6 +485,8 @@ export class VrGameEngine {
       synthAudio.playCountdown(true);
       this.showBanner('¡OLEADAS ACTIVAS!', '#22d3ee', 1.4);
       this.emitStateUpdate(nowMs, true);
+      this.emitHudSnapshotIfChanged();
+      this.callbacks.onCalibrationComplete?.();
     }
   }
 
@@ -943,7 +946,10 @@ export class VrGameEngine {
     }
 
     const timeRemainingSec = Math.max(0, Math.ceil(MATCH_DURATION_SEC - this.elapsedMatchSec));
-    const calibrationCountdown = Math.max(1, Math.ceil(this.calibrationRemainingSec));
+    const calibrationCountdown =
+      this.status === 'calibrating'
+        ? Math.max(1, Math.ceil(this.calibrationRemainingSec))
+        : 0;
     const accuracy = this.getAccuracyPercent();
     const activeHand = this.flatInput.getActiveHand();
 

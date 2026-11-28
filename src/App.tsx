@@ -191,16 +191,16 @@ export function App() {
     };
   }, [applyRematchAgreement, clientId]);
 
-  // Calibration -> playing transition timer for Director view (VR engine manages its own)
+  // Calibration -> playing transition safety timer (synced with VR engine callback)
   useEffect(() => {
-    if (gameMode !== 'multiplayer' || role !== 'director' || status !== 'calibrating' || !matchStartSignal) {
+    if (status !== 'calibrating' || !matchStartSignal) {
       return;
     }
     const timer = window.setTimeout(() => {
-      setStatus('playing');
+      setStatus((prev) => (prev === 'calibrating' ? 'playing' : prev));
     }, matchStartSignal.calibrationSec * 1000);
     return () => window.clearTimeout(timer);
-  }, [gameMode, role, status, matchStartSignal]);
+  }, [status, matchStartSignal]);
 
   // Host (VR role) triggers match_start once both VR & Director peers are ready
   useEffect(() => {
@@ -398,6 +398,9 @@ export function App() {
       localRematchMode={localRematchMode}
       remoteRematchMode={remoteRematchMode}
       onToggleReady={handleToggleReady}
+      onMatchPlaying={() => {
+        setStatus((prev) => (prev === 'calibrating' ? 'playing' : prev));
+      }}
       onTelemetry={(payload) => {
         if (gameMode === 'multiplayer') {
           void transportRef.current?.send('vr_telemetry', payload);
