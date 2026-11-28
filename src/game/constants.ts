@@ -17,6 +17,11 @@ export const TUNNEL_DEPTH_M = 14;
 export const FEINT_TRIGGER_Z = -7;
 export const CEILING_OFFSET_M = 0.25;
 export const HIT_PLANE_Z = -0.65;
+export const STRIKE_ZONE_FAR_Z = -3.0;
+export const STRIKE_ZONE_NEAR_Z = -0.4;
+export const FLAT_RAYCAST_RADIUS_MULTIPLIER = 1.35;
+export const FLAT_LEAN_OFFSET_X = 0.46;
+export const FLAT_DUCK_OFFSET_Y = 0.48;
 
 export const NORMAL_HIT_MIN_SPEED = 1.2;
 export const EMP_HIT_MIN_SPEED = 2.5;

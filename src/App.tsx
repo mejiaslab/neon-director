@@ -362,6 +362,7 @@ export function App() {
   if (role === 'director') {
     return (
       <DirectorMobileView
+        key={`director-${roomCode}`}
         roomCode={roomCode}
         vrConnected={peerConnected}
         localReady={localReady}
@@ -385,6 +386,7 @@ export function App() {
 
   return (
     <VrView
+      key={`vr-${roomCode}`}
       mode={gameMode}
       roomCode={roomCode}
       peerConnected={peerConnected}

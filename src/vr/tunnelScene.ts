@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import {
   CEILING_OFFSET_M,
+  DEFAULT_DESKTOP_HEAD_Y,
   GRID_COL_X,
   HIT_PLANE_Z,
+  STRIKE_ZONE_FAR_Z,
+  STRIKE_ZONE_NEAR_Z,
   TUNNEL_DEPTH_M,
   TUNNEL_HALF_WIDTH,
   TUNNEL_HEIGHT,
@@ -37,9 +40,14 @@ export class NeonTunnel {
   private readonly cellFrames: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[][] = [];
   private readonly cellTelegraphs: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[][] = [];
   private readonly wallTelegraphs: Record<'wall_left' | 'wall_right' | 'wall_ceiling', THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>;
+  private readonly strikeZoneGroup = new THREE.Group();
+  private readonly strikeZoneFarMaterial: THREE.LineBasicMaterial;
+  private readonly strikeZoneNearMaterial: THREE.LineBasicMaterial;
+  private readonly strikeZoneFloorMaterial: THREE.MeshBasicMaterial;
   private readonly pulses: TelegraphPulse[] = [];
   private rowHeights: [number, number, number];
-  private baseHeadY = 1.65;
+  private baseHeadY = DEFAULT_DESKTOP_HEAD_Y;
+  private elapsedSec = 0;
 
   constructor() {
     this.rowHeights = computeRowHeights(this.baseHeadY);
@@ -155,6 +163,70 @@ export class NeonTunnel {
         this.baseHeadY - CEILING_OFFSET_M + 0.5,
       ),
     };
+
+    // 5. Flat-screen visible Strike Zone frame between z = -3.0m and z = -0.4m (hidden in WebXR)
+    const defaultRows = computeRowHeights(DEFAULT_DESKTOP_HEAD_Y);
+    const szHalfW = 0.94;
+    const szBottom = defaultRows[2] - 0.28;
+    const szTop = defaultRows[0] + 0.28;
+    const szFar = STRIKE_ZONE_FAR_Z;
+    const szNear = STRIKE_ZONE_NEAR_Z;
+
+    const makeRectLoop = (z: number): THREE.BufferGeometry => {
+      const verts = new Float32Array([
+        -szHalfW, szBottom, z, szHalfW, szBottom, z,
+        szHalfW, szBottom, z, szHalfW, szTop, z,
+        szHalfW, szTop, z, -szHalfW, szTop, z,
+        -szHalfW, szTop, z, -szHalfW, szBottom, z,
+      ]);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      return geo;
+    };
+
+    this.strikeZoneFarMaterial = new THREE.LineBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.strikeZoneNearMaterial = new THREE.LineBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.85,
+    });
+
+    const railVerts = new Float32Array([
+      -szHalfW, szBottom, szFar, -szHalfW, szBottom, szNear,
+      szHalfW, szBottom, szFar, szHalfW, szBottom, szNear,
+      -szHalfW, szTop, szFar, -szHalfW, szTop, szNear,
+      szHalfW, szTop, szFar, szHalfW, szTop, szNear,
+    ]);
+    const railGeo = new THREE.BufferGeometry();
+    railGeo.setAttribute('position', new THREE.BufferAttribute(railVerts, 3));
+
+    const floorGeo = new THREE.PlaneGeometry(szHalfW * 2, Math.abs(szNear - szFar));
+    this.strikeZoneFloorMaterial = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const floorStrip = new THREE.Mesh(floorGeo, this.strikeZoneFloorMaterial);
+    floorStrip.rotation.x = -Math.PI / 2;
+    floorStrip.position.set(0, szBottom, (szFar + szNear) / 2);
+
+    this.strikeZoneGroup.add(
+      new THREE.LineSegments(makeRectLoop(szFar), this.strikeZoneFarMaterial),
+      new THREE.LineSegments(makeRectLoop(szNear), this.strikeZoneNearMaterial),
+      new THREE.LineSegments(railGeo, this.strikeZoneFarMaterial),
+      floorStrip,
+    );
+    this.group.add(this.strikeZoneGroup);
+  }
+
+  public setStrikeZoneVisible(visible: boolean): void {
+    this.strikeZoneGroup.visible = visible;
   }
 
   public setBaseHeadY(baseHeadY: number): void {
@@ -169,6 +241,7 @@ export class NeonTunnel {
     }
 
     this.wallTelegraphs.wall_ceiling.position.y = baseHeadY - CEILING_OFFSET_M + 0.5;
+    this.strikeZoneGroup.position.y = baseHeadY - DEFAULT_DESKTOP_HEAD_Y;
   }
 
   public getRowHeights(): [number, number, number] {
@@ -211,6 +284,14 @@ export class NeonTunnel {
   }
 
   public update(dt: number): void {
+    this.elapsedSec += dt;
+    if (this.strikeZoneGroup.visible) {
+      const pulse = 0.65 + 0.2 * Math.sin(this.elapsedSec * 4.2);
+      this.strikeZoneNearMaterial.opacity = pulse;
+      this.strikeZoneFarMaterial.opacity = 0.45 + 0.18 * Math.sin(this.elapsedSec * 4.2 + 0.8);
+      this.strikeZoneFloorMaterial.opacity = 0.08 + 0.04 * Math.sin(this.elapsedSec * 4.2);
+    }
+
     for (let i = this.pulses.length - 1; i >= 0; i -= 1) {
       const pulse = this.pulses[i];
       pulse.remaining -= dt;

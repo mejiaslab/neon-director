@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {
   CEILING_OFFSET_M,
   FEINT_TRIGGER_Z,
+  FLAT_RAYCAST_RADIUS_MULTIPLIER,
   GRID_COL_X,
+  STRIKE_ZONE_FAR_Z,
+  STRIKE_ZONE_NEAR_Z,
   TUNNEL_DEPTH_M,
   TUNNEL_HALF_WIDTH,
   TUNNEL_HEIGHT,
@@ -32,9 +35,14 @@ export interface ActiveAttackEntity {
   telegraphRemaining: number;
   spawned: boolean;
   reversing: boolean;
+  inStrikeZone: boolean;
+  baseEmissiveIntensity: number;
   group: THREE.Group;
+  visualGroup: THREE.Group;
   coreMaterial: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
   wireMaterial?: THREE.MeshBasicMaterial;
+  hitCollider?: THREE.Mesh;
+  strikeHighlight?: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
 }
 
 const COLOR_VALUES: Record<AttackColor, number> = {
@@ -45,6 +53,8 @@ const COLOR_VALUES: Record<AttackColor, number> = {
   amber: 0xff9f1c,
 };
 
+const SPHERE_RADIUS = 0.17;
+
 /**
  * Shared-geometry procedural entity pool for spheres, bombs, feints, golden EMP orbs, and walls.
  */
@@ -52,7 +62,14 @@ export class AttackEntityManager {
   public readonly root = new THREE.Group();
   public readonly entities: ActiveAttackEntity[] = [];
 
-  private readonly sphereGeo = new THREE.SphereGeometry(0.17, 18, 14);
+  private readonly sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 18, 14);
+  private readonly hitColliderGeo = new THREE.SphereGeometry(
+    SPHERE_RADIUS * FLAT_RAYCAST_RADIUS_MULTIPLIER,
+    12,
+    10,
+  );
+  private readonly hitColliderMat = new THREE.MeshBasicMaterial({ visible: false });
+  private readonly strikeHighlightGeo = new THREE.RingGeometry(0.23, 0.285, 24);
   private readonly ringGeo = new THREE.TorusGeometry(0.22, 0.018, 8, 24);
   private readonly crossBarGeo = new THREE.BoxGeometry(0.32, 0.036, 0.036);
   private readonly bombCoreGeo = new THREE.IcosahedronGeometry(0.16, 0);
@@ -69,6 +86,8 @@ export class AttackEntityManager {
   private readonly ceilingWallGeo = new THREE.BoxGeometry(TUNNEL_HALF_WIDTH * 2, 1.15, 0.22);
   private readonly ceilingWallEdgesGeo = new THREE.EdgesGeometry(this.ceilingWallGeo);
 
+  private pulseClockSec = 0;
+
   public queueAttack(params: {
     id: string;
     type: AttackType;
@@ -82,11 +101,15 @@ export class AttackEntityManager {
     rowHeights: [number, number, number];
     baseHeadY: number;
   }): void {
-    const { group, coreMaterial, wireMaterial } = this.createVisual(
-      params.type,
-      params.color,
-      params.isGolden,
-    );
+    const {
+      group,
+      visualGroup,
+      coreMaterial,
+      wireMaterial,
+      hitCollider,
+      strikeHighlight,
+      baseEmissiveIntensity,
+    } = this.createVisual(params.id, params.type, params.color, params.isGolden);
 
     let x = GRID_COL_X[params.col];
     let y = params.rowHeights[params.row];
@@ -123,9 +146,14 @@ export class AttackEntityManager {
       telegraphRemaining: params.telegraphSec,
       spawned: false,
       reversing: false,
+      inStrikeZone: false,
+      baseEmissiveIntensity,
       group,
+      visualGroup,
       coreMaterial,
       wireMaterial,
+      hitCollider,
+      strikeHighlight,
     });
   }
 
@@ -141,8 +169,11 @@ export class AttackEntityManager {
   public step(
     dt: number,
     currentSpeedMps: number,
+    flatStrikeZoneActive: boolean,
     onFeintMidpoint: (entity: ActiveAttackEntity) => void,
   ): void {
+    this.pulseClockSec += dt;
+
     for (const entity of this.entities) {
       if (!entity.spawned) {
         entity.telegraphRemaining -= dt;
@@ -154,9 +185,13 @@ export class AttackEntityManager {
       }
 
       if (entity.reversing) {
+        entity.inStrikeZone = false;
+        if (entity.strikeHighlight) {
+          entity.strikeHighlight.visible = false;
+        }
         entity.z -= 24 * dt;
         entity.group.position.z = entity.z;
-        entity.group.rotation.z += dt * 10;
+        entity.visualGroup.rotation.z += dt * 10;
         continue;
       }
 
@@ -176,10 +211,47 @@ export class AttackEntityManager {
       entity.group.position.set(entity.x, entity.y, entity.z);
 
       if (entity.isGolden || entity.type === 'bomb' || entity.type === 'feint' || entity.type === 'cross') {
-        entity.group.rotation.y += dt * 2.8;
-        entity.group.rotation.x += dt * 1.4;
+        entity.visualGroup.rotation.y += dt * 2.8;
+        entity.visualGroup.rotation.x += dt * 1.4;
+      }
+
+      if (entity.hitCollider) {
+        const inZone =
+          flatStrikeZoneActive &&
+          entity.z >= STRIKE_ZONE_FAR_Z &&
+          entity.z <= STRIKE_ZONE_NEAR_Z;
+        entity.inStrikeZone = inZone;
+
+        if (entity.strikeHighlight) {
+          entity.strikeHighlight.visible = inZone;
+          if (inZone) {
+            const pulse = 1 + 0.14 * Math.sin(this.pulseClockSec * 14);
+            entity.strikeHighlight.scale.setScalar(pulse);
+            entity.strikeHighlight.material.opacity = 0.72 + 0.25 * Math.sin(this.pulseClockSec * 14);
+          }
+        }
+
+        if (entity.coreMaterial instanceof THREE.MeshStandardMaterial) {
+          entity.coreMaterial.emissiveIntensity = inZone
+            ? entity.baseEmissiveIntensity + 0.65
+            : entity.baseEmissiveIntensity;
+        }
       }
     }
+  }
+
+  public getStrikeZoneColliders(): THREE.Mesh[] {
+    const colliders: THREE.Mesh[] = [];
+    for (const entity of this.entities) {
+      if (entity.spawned && !entity.reversing && entity.inStrikeZone && entity.hitCollider) {
+        colliders.push(entity.hitCollider);
+      }
+    }
+    return colliders;
+  }
+
+  public findIndexById(id: string): number {
+    return this.entities.findIndex((entity) => entity.id === id);
   }
 
   public removeAt(index: number): void {
@@ -188,6 +260,7 @@ export class AttackEntityManager {
     this.root.remove(entity.group);
     entity.coreMaterial.dispose();
     entity.wireMaterial?.dispose();
+    entity.strikeHighlight?.material.dispose();
     this.entities.splice(index, 1);
   }
 
@@ -200,6 +273,9 @@ export class AttackEntityManager {
   public dispose(): void {
     this.clear();
     this.sphereGeo.dispose();
+    this.hitColliderGeo.dispose();
+    this.hitColliderMat.dispose();
+    this.strikeHighlightGeo.dispose();
     this.ringGeo.dispose();
     this.crossBarGeo.dispose();
     this.bombCoreGeo.dispose();
@@ -236,15 +312,23 @@ export class AttackEntityManager {
   }
 
   private createVisual(
+    id: string,
     type: AttackType,
     color: AttackColor,
     isGolden: boolean,
   ): {
     group: THREE.Group;
+    visualGroup: THREE.Group;
     coreMaterial: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
     wireMaterial?: THREE.MeshBasicMaterial;
+    hitCollider?: THREE.Mesh;
+    strikeHighlight?: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+    baseEmissiveIntensity: number;
   } {
     const group = new THREE.Group();
+    const visualGroup = new THREE.Group();
+    group.add(visualGroup);
+
     const hex = isGolden ? COLOR_VALUES.gold : COLOR_VALUES[color];
 
     if (type === 'wall_left' || type === 'wall_right' || type === 'wall_ceiling') {
@@ -260,20 +344,42 @@ export class AttackEntityManager {
         color: 0xffd166,
       });
 
-      group.add(new THREE.Mesh(boxGeo, coreMaterial));
-      group.add(new THREE.LineSegments(edgeGeo, wireMaterial));
-      return { group, coreMaterial, wireMaterial };
+      visualGroup.add(new THREE.Mesh(boxGeo, coreMaterial));
+      visualGroup.add(new THREE.LineSegments(edgeGeo, wireMaterial));
+      return {
+        group,
+        visualGroup,
+        coreMaterial,
+        wireMaterial,
+        baseEmissiveIntensity: 0,
+      };
     }
 
+    const hitCollider = new THREE.Mesh(this.hitColliderGeo, this.hitColliderMat);
+    hitCollider.userData = { entityId: id };
+    group.add(hitCollider);
+
+    const strikeHighlightMat = new THREE.MeshBasicMaterial({
+      color: isGolden ? 0xffe066 : type === 'bomb' ? 0xff4d6d : 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const strikeHighlight = new THREE.Mesh(this.strikeHighlightGeo, strikeHighlightMat);
+    strikeHighlight.position.z = 0.16;
+    strikeHighlight.visible = false;
+    group.add(strikeHighlight);
+
     if (type === 'bomb') {
+      const baseEmissiveIntensity = 0.75;
       const coreMaterial = new THREE.MeshStandardMaterial({
         color: hex,
         emissive: hex,
-        emissiveIntensity: 0.75,
+        emissiveIntensity: baseEmissiveIntensity,
         roughness: 0.3,
         metalness: 0.2,
       });
-      group.add(new THREE.Mesh(this.bombCoreGeo, coreMaterial));
+      visualGroup.add(new THREE.Mesh(this.bombCoreGeo, coreMaterial));
 
       const wireMaterial = new THREE.MeshBasicMaterial({ color: 0xffb3c1 });
       const dirs: ReadonlyArray<[number, number, number]> = [
@@ -290,19 +396,28 @@ export class AttackEntityManager {
         const dirVec = new THREE.Vector3(dx, dy, dz);
         spike.position.copy(dirVec).multiplyScalar(0.18);
         spike.quaternion.setFromUnitVectors(up, dirVec);
-        group.add(spike);
+        visualGroup.add(spike);
       }
-      return { group, coreMaterial, wireMaterial };
+      return {
+        group,
+        visualGroup,
+        coreMaterial,
+        wireMaterial,
+        hitCollider,
+        strikeHighlight,
+        baseEmissiveIntensity,
+      };
     }
 
+    const baseEmissiveIntensity = isGolden ? 0.95 : 0.7;
     const coreMaterial = new THREE.MeshStandardMaterial({
       color: hex,
       emissive: hex,
-      emissiveIntensity: isGolden ? 0.95 : 0.7,
+      emissiveIntensity: baseEmissiveIntensity,
       roughness: 0.2,
       metalness: 0.15,
     });
-    group.add(new THREE.Mesh(this.sphereGeo, coreMaterial));
+    visualGroup.add(new THREE.Mesh(this.sphereGeo, coreMaterial));
 
     const wireMaterial = new THREE.MeshBasicMaterial({
       color: isGolden ? 0xffffff : type === 'cross' ? 0xffffff : hex,
@@ -315,7 +430,7 @@ export class AttackEntityManager {
       const ringA = new THREE.Mesh(this.ringGeo, wireMaterial);
       const ringB = new THREE.Mesh(this.ringGeo, wireMaterial);
       ringB.rotation.x = Math.PI / 2;
-      group.add(ringA, ringB);
+      visualGroup.add(ringA, ringB);
     } else if (type === 'cross') {
       const bar1 = new THREE.Mesh(this.crossBarGeo, wireMaterial);
       bar1.rotation.z = Math.PI / 4;
@@ -323,13 +438,21 @@ export class AttackEntityManager {
       const bar2 = new THREE.Mesh(this.crossBarGeo, wireMaterial);
       bar2.rotation.z = -Math.PI / 4;
       bar2.position.z = 0.16;
-      group.add(bar1, bar2, new THREE.Mesh(this.ringGeo, wireMaterial));
+      visualGroup.add(bar1, bar2, new THREE.Mesh(this.ringGeo, wireMaterial));
     } else if (type === 'feint') {
-      group.add(new THREE.Mesh(this.feintHaloGeo, wireMaterial));
+      visualGroup.add(new THREE.Mesh(this.feintHaloGeo, wireMaterial));
     } else {
-      group.add(new THREE.Mesh(this.ringGeo, wireMaterial));
+      visualGroup.add(new THREE.Mesh(this.ringGeo, wireMaterial));
     }
 
-    return { group, coreMaterial, wireMaterial };
+    return {
+      group,
+      visualGroup,
+      coreMaterial,
+      wireMaterial,
+      hitCollider,
+      strikeHighlight,
+      baseEmissiveIntensity,
+    };
   }
 }

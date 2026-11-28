@@ -25,7 +25,7 @@ export function MatchEndModal({
   const isWinner = winner === role;
   const headline =
     winner === 'vr'
-      ? '¡Victoria del Defensor VR!'
+      ? '¡Victoria del Defensor!'
       : '¡Victoria del Director de Oleadas!';
 
   const subtext = isWinner

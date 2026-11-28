@@ -118,7 +118,7 @@ export class VrHud3D {
     ctx.textAlign = 'left';
     const roomLabel =
       state.mode === 'practice'
-        ? 'MODO PRÁCTICA (SOLO VR)'
+        ? 'MODO PRÁCTICA (SOLO)'
         : `SALA: ${state.roomCode}`;
     ctx.fillText(roomLabel, 42, 56);
 
@@ -173,7 +173,7 @@ export class VrHud3D {
         ctx.fillText(`ESPERANDO DIRECTOR · CÓDIGO ${state.roomCode}`, w / 2, 268);
         ctx.font = '600 22px system-ui, sans-serif';
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText('Abre la web en el móvil y únete con este código', w / 2, 316);
+        ctx.fillText('Abre la web en otro dispositivo y únete con este código', w / 2, 316);
       } else if (!state.localReady) {
         ctx.fillStyle = '#38bdf8';
         ctx.fillText('PULSA "¡LISTO!" O EL GATILLO PARA EMPEZAR', w / 2, 268);
@@ -182,7 +182,7 @@ export class VrHud3D {
         ctx.fillText('Mantén la cabeza recta durante la calibración', w / 2, 316);
       } else {
         ctx.fillStyle = '#4ade80';
-        ctx.fillText('LISTO · ESPERANDO AL DIRECTOR MÓVIL...', w / 2, 278);
+        ctx.fillText('LISTO · ESPERANDO AL DIRECTOR...', w / 2, 278);
       }
     } else if (state.status === 'calibrating') {
       ctx.font = '800 54px system-ui, sans-serif';
@@ -196,7 +196,7 @@ export class VrHud3D {
       const vrWon = state.winner === 'vr';
       ctx.fillStyle = vrWon ? '#22d3ee' : '#f43f5e';
       ctx.fillText(
-        vrWon ? '¡VICTORIA DEL DEFENSOR VR!' : 'DERROTA · GANA EL DIRECTOR',
+        vrWon ? '¡VICTORIA DEL DEFENSOR!' : 'DERROTA · GANA EL DIRECTOR',
         w / 2,
         268,
       );

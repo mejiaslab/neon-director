@@ -35,7 +35,7 @@ export function LobbyScreen({
       <div className="w-full max-w-md space-y-6">
         <header className="text-center space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-400/40 bg-cyan-500/10 text-cyan-300 text-xs font-bold tracking-widest uppercase">
-            VR WebXR vs. Smartphone
+            VR · PC · Móvil
           </div>
           <h1 className="text-4xl sm:text-5xl font-black tracking-tight bg-gradient-to-r from-cyan-300 via-fuchsia-400 to-amber-300 bg-clip-text text-transparent">
             NEON DIRECTOR
@@ -65,17 +65,17 @@ export function LobbyScreen({
             className="w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-4 text-left shadow-lg shadow-cyan-500/20 transition active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             <div className="text-base font-extrabold text-white">
-              Crear sala (Gafas VR)
+              Crear sala (Defensor)
             </div>
             <div className="text-xs text-cyan-100/90 mt-0.5">
-              Genera un código de 4 letras y entra como Defensor VR
+              Genera un código de 4 letras y juega como Defensor en VR, PC o móvil
             </div>
           </button>
 
           <div className="relative flex items-center py-1">
             <div className="flex-grow border-t border-slate-800" />
             <span className="mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              o únete desde el móvil
+              o únete a una sala
             </span>
             <div className="flex-grow border-t border-slate-800" />
           </div>
@@ -106,7 +106,7 @@ export function LobbyScreen({
                 disabled={!supabaseReady || connecting || roomInput.length !== ROOM_CODE_LENGTH}
                 className="flex-1 rounded-xl bg-gradient-to-r from-fuchsia-600 to-pink-600 px-4 py-3 text-sm font-extrabold text-white shadow-lg shadow-fuchsia-500/20 transition active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
-                {connecting ? 'Conectando...' : 'Unirse como Director (Móvil)'}
+                {connecting ? 'Conectando...' : 'Unirse como Director'}
               </button>
             </div>
           </form>
@@ -118,14 +118,14 @@ export function LobbyScreen({
               onClick={onStartPractice}
               className="w-full rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-200 transition hover:bg-amber-500/20 active:scale-[0.98] cursor-pointer"
             >
-              Modo Práctica (Solo VR)
+              Modo Práctica (Solo)
             </button>
           </div>
         </div>
 
         <footer className="text-center text-xs text-slate-400 space-y-1">
           <p>
-            Compatible con <strong>Meta Quest 3S</strong> (WebXR) y navegador de escritorio.
+            Compatible con <strong>Meta Quest 3S</strong> (WebXR), escritorio y smartphone.
           </p>
         </footer>
       </div>
