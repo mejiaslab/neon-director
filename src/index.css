@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #05030e;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+}
+
+@keyframes neonPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 12px rgba(250, 204, 21, 0.45), inset 0 0 10px rgba(250, 204, 21, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 24px rgba(250, 204, 21, 0.9), inset 0 0 18px rgba(250, 204, 21, 0.45);
+  }
+}
+
+@keyframes empStatic {
+  0% {
+    background-position: 0% 0%;
+    filter: hue-rotate(0deg) contrast(1.2);
+  }
+  25% {
+    background-position: 100% 30%;
+    filter: hue-rotate(15deg) contrast(1.5);
+  }
+  50% {
+    background-position: 40% 80%;
+    filter: hue-rotate(-10deg) contrast(1.3);
+  }
+  75% {
+    background-position: 80% 10%;
+    filter: hue-rotate(10deg) contrast(1.6);
+  }
+  100% {
+    background-position: 0% 0%;
+    filter: hue-rotate(0deg) contrast(1.2);
+  }
+}
+
+.neon-gold-aura {
+  animation: neonPulse 1.1s ease-in-out infinite;
+}
+
+.emp-glitch-cell {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(250, 204, 21, 0.16) 0px,
+    rgba(250, 204, 21, 0.16) 2px,
+    rgba(15, 23, 42, 0.92) 2px,
+    rgba(15, 23, 42, 0.92) 5px
+  );
+  background-size: 100% 16px;
+  animation: empStatic 0.28s steps(2, end) infinite;
+}
